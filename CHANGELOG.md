@@ -71,6 +71,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [1.0.8] - 2026-11-20
 
+### Added
+
+- Nonsensical Package Manager：导入 Git 包；「包检测」可将五个 NonsensicalKit 包的本地 `file:` 记录改回 Git 源，改写前备份到 `Library/NonsensicalPackageManager/backup/`（不进 Git）并可恢复；可一键配置 `.githooks` 拦截提交本地包，并保留 `.git/hooks` 里已有钩子（如 Git LFS）
+
 ### Changed
 
 - UniTask 改为外部程序集依赖。项目 Assets 里已有 UniTask，或自行安装 UniTask 包，都可以。Core 不再声明 `com.cysharp.unitask`，避免 Package Manager 强制再装一份。

@@ -1,0 +1,51 @@
+#!/bin/sh
+# NonsensicalKit Package Manager
+# Block committing local file: packages of NonsensicalKit.
+# Invoked by .githooks/pre-commit. Emergency bypass: git commit --no-verify
+
+fail=0
+files=""
+
+manifest_has_local() {
+  printf '%s\n' "$1" | grep -E '"com\.nonsensicallab\.nonsensicalkit\.(core|ugui|webgl|digitaltwin|simulation)"[[:space:]]*:[[:space:]]*"file:' >/dev/null 2>&1
+}
+
+lock_has_local() {
+  printf '%s\n' "$1" | awk '
+    /"com\.nonsensicallab\.nonsensicalkit\.(core|ugui|webgl|digitaltwin|simulation)":[ \t]*[{]/ { hit=1; next }
+    hit && /"source": "local"/ { found=1; exit }
+    hit && /"source":/ { hit=0 }
+    END { exit found ? 0 : 1 }
+  '
+}
+
+if git diff --cached --name-only -- Packages/manifest.json | grep -q .
+then
+  content=$(git show ":Packages/manifest.json" 2>/dev/null || true)
+  if manifest_has_local "$content"
+  then
+    fail=1
+    files="$files Packages/manifest.json"
+  fi
+fi
+
+if git diff --cached --name-only -- Packages/packages-lock.json | grep -q .
+then
+  content=$(git show ":Packages/packages-lock.json" 2>/dev/null || true)
+  if lock_has_local "$content"
+  then
+    fail=1
+    files="$files Packages/packages-lock.json"
+  fi
+fi
+
+if [ "$fail" -ne 0 ]
+then
+  echo "NonsensicalKit: blocked commit of local file: packages." >&2
+  echo "NonsensicalKit: 暂存区含有本地包，请先用 Package Manager 的「包检测」改回 Git 源后再提交。" >&2
+  echo "Files:$files" >&2
+  echo "Force: git commit --no-verify" >&2
+  exit 1
+fi
+
+exit 0
