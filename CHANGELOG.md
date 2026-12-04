@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Added
 
-- Nonsensical Package Manager：导入 Git 包；「包检测」可将五个 NonsensicalKit 包的本地 `file:` 记录改回 Git 源，改写前备份到 `Library/NonsensicalPackageManager/backup/`（不进 Git）并可恢复；可一键配置 `.githooks` 拦截提交本地包，并保留 `.git/hooks` 里已有钩子（如 Git LFS）
+- Nonsensical Package Manager：导入 Git 包；「包检测」可将五个 NonsensicalKit 包的本地 `file:` 记录改回 Git 源，改写前备份到 `Library/NonsensicalPackageManager/backup/`（不进 Git）并可恢复；可一键配置 `.githooks` 拦截提交本地包（保留 `.git/hooks` 已有钩子），也可移除检测并恢复默认 `.git/hooks`
 
 ### Changed
 

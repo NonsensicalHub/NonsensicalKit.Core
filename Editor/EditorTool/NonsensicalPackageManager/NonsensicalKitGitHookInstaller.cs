@@ -15,6 +15,7 @@ namespace NonsensicalKit.Core.Editor
         public string HooksPath;
         public bool HooksPathConfigured;
         public bool HasConflictingHooksPath;
+        public bool CanUninstall;
         public string Summary;
     }
 
@@ -193,6 +194,9 @@ namespace NonsensicalKit.Core.Editor
             status.HooksPath = gotHooksPath ? hooksPath : string.Empty;
             status.HooksPathConfigured = IsProjectHooksPath(projectRoot, status.HooksPath);
             status.HasConflictingHooksPath = !string.IsNullOrEmpty(status.HooksPath) && !status.HooksPathConfigured;
+            status.CanUninstall = status.HooksPathConfigured
+                                  || ourHook
+                                  || File.Exists(checkPath);
 
             if (status.HooksPathConfigured && status.HookFilePresent)
             {
@@ -291,6 +295,69 @@ namespace NonsensicalKit.Core.Editor
             {
                 message += " 现有 pre-commit 不是本工具入口，且 " + PreviousHookFileName +
                            " 已存在，未覆盖。请在现有入口中调用 " + CheckHookFileName + "。";
+            }
+
+            Debug.Log(message);
+            return true;
+        }
+
+        public static bool TryUninstall(string projectRoot, out string message)
+        {
+            var status = Query(projectRoot);
+            if (!status.IsGitRepository)
+            {
+                message = "当前工程不是 Git 仓库，无法移除钩子。";
+                return false;
+            }
+
+            if (status.HasConflictingHooksPath)
+            {
+                message = "core.hooksPath 当前为 " + status.HooksPath + "，不是本工具配置的 .githooks，未改动。";
+                return false;
+            }
+
+            if (!status.CanUninstall)
+            {
+                message = "未检测到本工具的本地包检测钩子。";
+                return false;
+            }
+
+            int restored;
+            try
+            {
+                restored = RestoreHooksToGitDir(projectRoot);
+            }
+            catch (Exception ex)
+            {
+                message = "恢复 .git/hooks 失败: " + ex.Message;
+                return false;
+            }
+
+            if (status.HooksPathConfigured)
+            {
+                if (!NonsensicalGitCli.TryRun(projectRoot, "config --local --unset core.hooksPath", out _, out string error)
+                    && !IsConfigKeyMissing(error)
+                    && Query(projectRoot).HooksPathConfigured)
+                {
+                    message = "取消 core.hooksPath 失败: " + error;
+                    return false;
+                }
+            }
+
+            try
+            {
+                RemoveOurHookFiles(projectRoot);
+            }
+            catch (Exception ex)
+            {
+                message = "已取消 hooksPath，但删除检测脚本失败: " + ex.Message;
+                return false;
+            }
+
+            message = "已移除本地包检测，Git 重新使用 .git/hooks。";
+            if (restored > 0)
+            {
+                message += " 已把 " + restored + " 个钩子补回 .git/hooks（已有文件未覆盖）。";
             }
 
             Debug.Log(message);
@@ -523,6 +590,100 @@ namespace NonsensicalKit.Core.Editor
         {
             return !string.IsNullOrEmpty(error)
                    && error.IndexOf("not a git repository", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsConfigKeyMissing(string error)
+        {
+            return !string.IsNullOrEmpty(error)
+                   && (error.IndexOf("no such", StringComparison.OrdinalIgnoreCase) >= 0
+                       || error.IndexOf("which is not", StringComparison.OrdinalIgnoreCase) >= 0
+                       || error.IndexOf("could not unset", StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        private static int RestoreHooksToGitDir(string projectRoot)
+        {
+            string sourceDir = Path.Combine(projectRoot, HooksDirectoryName);
+            if (!Directory.Exists(sourceDir))
+            {
+                return 0;
+            }
+
+            string destDir;
+            if (!TryGetDefaultGitHooksDirectory(projectRoot, out destDir))
+            {
+                string gitDir = Path.Combine(projectRoot, ".git");
+                if (!Directory.Exists(gitDir))
+                {
+                    return 0;
+                }
+
+                destDir = Path.Combine(gitDir, "hooks");
+            }
+
+            if (SameDirectory(sourceDir, destDir))
+            {
+                return 0;
+            }
+
+            Directory.CreateDirectory(destDir);
+            int restored = 0;
+            foreach (string source in Directory.GetFiles(sourceDir))
+            {
+                string name = Path.GetFileName(source);
+                if (string.IsNullOrEmpty(name) || IsSampleHook(name))
+                {
+                    continue;
+                }
+
+                if (string.Equals(name, CheckHookFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string destName = name;
+                if (string.Equals(name, PreviousHookFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    destName = HookFileName;
+                }
+                else if (string.Equals(name, HookFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (IsOurHook(source))
+                    {
+                        continue;
+                    }
+                }
+
+                string dest = Path.Combine(destDir, destName);
+                if (File.Exists(dest))
+                {
+                    continue;
+                }
+
+                File.Copy(source, dest);
+                TryMakeExecutable(dest);
+                restored++;
+            }
+
+            return restored;
+        }
+
+        private static void RemoveOurHookFiles(string projectRoot)
+        {
+            string destDir = Path.Combine(projectRoot, HooksDirectoryName);
+            TryDeleteFile(Path.Combine(destDir, CheckHookFileName));
+            string dispatcher = Path.Combine(destDir, HookFileName);
+            if (IsOurHook(dispatcher))
+            {
+                TryDeleteFile(dispatcher);
+            }
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
         }
 
         private static bool IsSampleHook(string fileName)

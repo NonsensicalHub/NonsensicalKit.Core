@@ -361,6 +361,51 @@ namespace NonsensicalKit.Core.Editor.Tests
         }
 
         [Test]
+        public void Uninstall_RestoresGitHooksDir_AndStopsBlockingLocalCommit()
+        {
+            if (!TryRunGit(null, "version", out _, out _))
+            {
+                Assert.Ignore("本机没有 git，跳过钩子集成测试。");
+            }
+
+            string root = CreateTempProject(SampleManifest, SampleLock);
+            try
+            {
+                Assert.IsTrue(TryRunGit(root, "init", out _, out string error), error);
+                Assert.IsTrue(TryRunGit(root, "config user.email test@example.com", out _, out error), error);
+                Assert.IsTrue(TryRunGit(root, "config user.name tester", out _, out error), error);
+
+                string gitHooks = Path.Combine(root, ".git", "hooks");
+                Directory.CreateDirectory(gitHooks);
+                File.WriteAllText(Path.Combine(gitHooks, "pre-push"), "#!/bin/sh\n# original-pre-push\nexit 0\n");
+                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryInstall(root, true, out string message), message);
+                Assert.IsTrue(NonsensicalKitGitHookInstaller.Query(root).CanUninstall);
+
+                File.Delete(Path.Combine(gitHooks, "pre-push"));
+                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryUninstall(root, out message), message);
+
+                var status = NonsensicalKitGitHookInstaller.Query(root);
+                Assert.IsFalse(status.HooksPathConfigured);
+                Assert.IsFalse(status.CanUninstall);
+                Assert.IsFalse(File.Exists(Path.Combine(root, ".githooks", NonsensicalKitGitHookInstaller.CheckHookFileName)));
+                Assert.IsTrue(File.Exists(Path.Combine(gitHooks, "pre-push")));
+                StringAssert.Contains("original-pre-push", File.ReadAllText(Path.Combine(gitHooks, "pre-push")));
+
+                File.WriteAllText(Path.Combine(root, "readme.txt"), "ok");
+                Assert.IsTrue(TryRunGit(root, "add readme.txt", out _, out error), error);
+                Assert.IsTrue(TryRunGit(root, "commit -m first", out _, out error), error);
+                Assert.IsTrue(TryRunGit(root, "add Packages/manifest.json", out _, out error), error);
+                Assert.IsTrue(
+                    TryRunGit(root, "commit -m local-pkg-after-uninstall", out _, out error),
+                    "移除检测后应能提交本地包记录。 " + error);
+            }
+            finally
+            {
+                TryDeleteDirectory(root);
+            }
+        }
+
+        [Test]
         public void DescribeConflictingHooksPath_MentionsHuskyAndLefthook()
         {
             string husky = NonsensicalKitGitHookInstaller.DescribeConflictingHooksPath(".husky");

@@ -27,6 +27,7 @@ namespace NonsensicalKit.Core.Editor
             "改文件时备份到 Library/NonsensicalPackageManager/backup/（不进 Git）。「恢复本地包记录」仅在有备份时可用。\n" +
             "钩子只拦截暂存区里的 manifest.json 与 packages-lock.json。工作区保持本地、不加入提交时不会拦截。\n" +
             "一键配置会把 .git/hooks 里正在用的钩子（不含 *.sample）复制到 .githooks；包检测脚本是 nonsensicalkit-block-local-packages，由 Git 规定的 pre-commit 入口调用。\n" +
+            "「移除本地包检测」会取消 core.hooksPath，把拷来的钩子补回 .git/hooks（已有文件不覆盖），并删除本工具写入的检测脚本。\n" +
             "若 core.hooksPath 已是 .husky 等，会提示不要覆盖，以免 Husky / lefthook 失效（本工具不会从那些目录复制钩子）。\n" +
             "本窗口在 Core 包里：把 Core 改回 Git 并勾选刷新会卸载当前 Core，窗口可能关掉。只改文件、不刷新则仍用已加载的本地 Core。";
 
@@ -317,6 +318,7 @@ namespace NonsensicalKit.Core.Editor
 
             EditorGUILayout.HelpBox(summary, hookType);
 
+            EditorGUILayout.BeginHorizontal();
             EditorGUI.BeginDisabledGroup(_isImporting);
             if (GUILayout.Button("一键配置 Git Hook", GUILayout.Height(26)))
             {
@@ -324,6 +326,16 @@ namespace NonsensicalKit.Core.Editor
             }
 
             EditorGUI.EndDisabledGroup();
+
+            bool canUninstall = _hookStatus != null && _hookStatus.CanUninstall;
+            EditorGUI.BeginDisabledGroup(_isImporting || !canUninstall);
+            if (GUILayout.Button("移除本地包检测", GUILayout.Height(26)))
+            {
+                UninstallHook();
+            }
+
+            EditorGUI.EndDisabledGroup();
+            EditorGUILayout.EndHorizontal();
             EditorGUILayout.EndVertical();
         }
 
@@ -614,6 +626,30 @@ namespace NonsensicalKit.Core.Editor
             else
             {
                 EditorUtility.DisplayDialog("Git Hook 失败", message, "OK");
+            }
+
+            RefreshDetectState(false);
+        }
+
+        private void UninstallHook()
+        {
+            if (!EditorUtility.DisplayDialog(
+                    "移除本地包检测",
+                    "将取消 core.hooksPath=.githooks，Git 重新使用 .git/hooks。\n\n" +
+                    "会把 .githooks 里拷来的钩子补回 .git/hooks（已有文件不覆盖），并删除本工具写入的检测脚本。",
+                    "移除",
+                    "取消"))
+            {
+                return;
+            }
+
+            if (NonsensicalKitGitHookInstaller.TryUninstall(ProjectRoot, out string message))
+            {
+                EditorUtility.DisplayDialog("已移除", message, "OK");
+            }
+            else
+            {
+                EditorUtility.DisplayDialog("移除失败", message, "OK");
             }
 
             RefreshDetectState(false);
