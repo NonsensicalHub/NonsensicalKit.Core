@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEditor.PackageManager;
-using UnityEditor.PackageManager.Requests;
 using UnityEngine;
 
 namespace NonsensicalKit.Core.Editor
@@ -17,7 +16,7 @@ namespace NonsensicalKit.Core.Editor
 
         private const string EditorPrefKeyDoNotAutoShow = "NonsensicalImporter_DoNotAutoShow";
         private const string EditorPrefKeyLastSource = "NonsensicalImporter_LastSource";
-        private const string WindowTitle = "Nonsensical Package Manager";
+        internal const string WindowTitle = "Nonsensical Package Manager";
 
         private static readonly string[] TabNames = { "导入包", "包检测" };
         private static readonly string[] SourceHostNames = Enum.GetNames(typeof(NonsensicalKitPackageHost));
@@ -39,13 +38,6 @@ namespace NonsensicalKit.Core.Editor
         private Vector2 _scrollPosition;
         private bool _dontShowAgain;
         private int _tab;
-
-        private readonly Queue<int> _importQueue = new Queue<int>();
-        private AddRequest _currentAddRequest;
-        private int _currentPackageIndex = -1;
-        private bool _isImporting;
-        private int _importedCount;
-        private int _totalToImport;
 
         private bool[] _detectSelected;
         private string[] _revisions;
@@ -153,18 +145,24 @@ namespace NonsensicalKit.Core.Editor
 
             minSize = new Vector2(680, 560);
             _detectInitialized = false;
+            NonsensicalPackageImportSession.Changed -= OnImportSessionChanged;
+            NonsensicalPackageImportSession.Changed += OnImportSessionChanged;
             RequestDetectRefresh(false);
         }
 
         private void OnDisable()
         {
             _pendingDetectRefresh = false;
-            if (_isImporting)
-            {
-                EditorApplication.update -= PollRequests;
-            }
-
+            NonsensicalPackageImportSession.Changed -= OnImportSessionChanged;
             EditorUtility.ClearProgressBar();
+        }
+
+        private void OnImportSessionChanged()
+        {
+            if (this != null)
+            {
+                Repaint();
+            }
         }
 
         #endregion
@@ -199,7 +197,7 @@ namespace NonsensicalKit.Core.Editor
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label("目标包源", GUILayout.Width(70));
             EditorGUI.BeginChangeCheck();
-            EditorGUI.BeginDisabledGroup(_isImporting);
+            EditorGUI.BeginDisabledGroup(NonsensicalPackageImportSession.IsRunning);
             _currentSource = (NonsensicalKitPackageHost)GUILayout.Toolbar(
                 (int)_currentSource,
                 SourceHostNames,
@@ -211,7 +209,7 @@ namespace NonsensicalKit.Core.Editor
             }
 
             GUILayout.FlexibleSpace();
-            EditorGUI.BeginDisabledGroup(_isImporting);
+            EditorGUI.BeginDisabledGroup(NonsensicalPackageImportSession.IsRunning);
             if (GUILayout.Button("全选/反选", GUILayout.Width(88), GUILayout.Height(22)))
             {
                 ToggleAllSelections();
@@ -237,6 +235,39 @@ namespace NonsensicalKit.Core.Editor
                 EditorStyles.miniLabel);
 
             GUILayout.Space(4);
+            if (NonsensicalPackageImportSession.IsRunning || NonsensicalPackageImportSession.HasFinishedResult)
+            {
+                Rect progressRect = EditorGUILayout.GetControlRect(false, 22);
+                EditorGUI.ProgressBar(
+                    progressRect,
+                    NonsensicalPackageImportSession.ProgressValue,
+                    NonsensicalPackageImportSession.ProgressLabel);
+                GUILayout.Space(4);
+            }
+
+            int embeddedSelected = 0;
+            if (_selected != null)
+            {
+                for (int i = 0; i < _selected.Length && i < NonsensicalKitTrackedPackages.All.Length; i++)
+                {
+                    if (_selected[i] && NonsensicalPackageImportSession.IsEmbeddedInProject(i))
+                    {
+                        embeddedSelected++;
+                    }
+                }
+            }
+
+            if (embeddedSelected > 0 && !NonsensicalPackageImportSession.IsRunning)
+            {
+                EditorGUILayout.HelpBox(
+                    $"已勾选 {embeddedSelected} 个嵌入包（工程 Packages/包名 目录，带 package.json）。" +
+                    "Unity 不允许用 Git URL 覆盖嵌入包，导入时会跳过。" +
+                    "Git 下载缓存在 Library/PackageCache，不算嵌入，可以正常导入或更新。" +
+                    "要把嵌入包改成 Git，请用「包检测」或先移走该目录。",
+                    MessageType.Warning);
+            }
+
+            GUILayout.Space(4);
             DrawImportHeaderRow();
             _scrollPosition = EditorGUILayout.BeginScrollView(_scrollPosition, GUILayout.ExpandHeight(true));
             if (NonsensicalKitTrackedPackages.All.Length == 0)
@@ -253,17 +284,21 @@ namespace NonsensicalKit.Core.Editor
 
             EditorGUILayout.EndScrollView();
 
-            if (_isImporting)
+            if (NonsensicalPackageImportSession.IsRunning)
+            {
+                EditorGUILayout.HelpBox(NonsensicalPackageImportSession.StatusText, MessageType.Info);
+            }
+            else if (NonsensicalPackageImportSession.HasFinishedResult)
             {
                 EditorGUILayout.HelpBox(
-                    $"正在从 {_currentSource} 导入（{_importedCount}/{_totalToImport}）… 请等待当前包完成。",
-                    MessageType.Info);
+                    NonsensicalPackageImportSession.StatusText,
+                    NonsensicalPackageImportSession.FinishedAsWarning ? MessageType.Warning : MessageType.Info);
             }
 
             _dontShowAgain = EditorGUILayout.ToggleLeft("不再自动弹出此窗口", _dontShowAgain);
 
             EditorGUILayout.BeginHorizontal();
-            EditorGUI.BeginDisabledGroup(_isImporting || selectedCount == 0);
+            EditorGUI.BeginDisabledGroup(NonsensicalPackageImportSession.IsRunning || selectedCount == 0);
             if (GUILayout.Button("导入勾选的包", GUILayout.Height(30)))
             {
                 StartImportSequential();
@@ -271,12 +306,18 @@ namespace NonsensicalKit.Core.Editor
 
             EditorGUI.EndDisabledGroup();
 
-            if (GUILayout.Button("取消", GUILayout.Height(30)))
+            string cancelLabel = NonsensicalPackageImportSession.IsRunning ? "停止导入" : "取消";
+            if (GUILayout.Button(cancelLabel, GUILayout.Height(30)))
             {
                 CancelImport();
             }
 
             EditorGUILayout.EndHorizontal();
+
+            if (NonsensicalPackageImportSession.IsRunning)
+            {
+                Repaint();
+            }
         }
 
         private void DrawDetectTab()
@@ -319,7 +360,7 @@ namespace NonsensicalKit.Core.Editor
             EditorGUILayout.HelpBox(summary, hookType);
 
             EditorGUILayout.BeginHorizontal();
-            EditorGUI.BeginDisabledGroup(_isImporting);
+            EditorGUI.BeginDisabledGroup(NonsensicalPackageImportSession.IsRunning);
             if (GUILayout.Button("一键配置 Git Hook", GUILayout.Height(26)))
             {
                 InstallHook();
@@ -328,7 +369,7 @@ namespace NonsensicalKit.Core.Editor
             EditorGUI.EndDisabledGroup();
 
             bool canUninstall = _hookStatus != null && _hookStatus.CanUninstall;
-            EditorGUI.BeginDisabledGroup(_isImporting || !canUninstall);
+            EditorGUI.BeginDisabledGroup(NonsensicalPackageImportSession.IsRunning || !canUninstall);
             if (GUILayout.Button("移除本地包检测", GUILayout.Height(26)))
             {
                 UninstallHook();
@@ -402,7 +443,7 @@ namespace NonsensicalKit.Core.Editor
             _refreshAfterConvert = EditorGUILayout.ToggleLeft("修改后刷新 Unity 包", _refreshAfterConvert);
 
             EditorGUILayout.BeginHorizontal();
-            EditorGUI.BeginDisabledGroup(_isImporting || localCount == 0);
+            EditorGUI.BeginDisabledGroup(NonsensicalPackageImportSession.IsRunning || localCount == 0);
             if (GUILayout.Button("将勾选的本地包改回 Git", GUILayout.Height(30)))
             {
                 ConvertSelectedLocalPackages();
@@ -410,7 +451,7 @@ namespace NonsensicalKit.Core.Editor
 
             EditorGUI.EndDisabledGroup();
 
-            EditorGUI.BeginDisabledGroup(_isImporting || !hasBackup);
+            EditorGUI.BeginDisabledGroup(NonsensicalPackageImportSession.IsRunning || !hasBackup);
             if (GUILayout.Button("恢复本地包记录", GUILayout.Height(30)))
             {
                 RestoreBackup();
@@ -501,9 +542,35 @@ namespace NonsensicalKit.Core.Editor
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label(" ", GUILayout.Width(18));
             GUILayout.Label("包", EditorStyles.miniBoldLabel, GUILayout.Width(96));
+            GUILayout.Label("状态", EditorStyles.miniBoldLabel, GUILayout.Width(56));
             GUILayout.Label("Git 地址", EditorStyles.miniBoldLabel);
             GUILayout.Label(" ", GUILayout.Width(80));
             EditorGUILayout.EndHorizontal();
+        }
+
+        private string GetImportStatusLabel(int index)
+        {
+            if (NonsensicalPackageImportSession.IsEmbeddedInProject(index))
+            {
+                return "嵌入";
+            }
+
+            if (_detectStatuses != null && index >= 0 && index < _detectStatuses.Count)
+            {
+                switch (_detectStatuses[index].Kind)
+                {
+                    case NonsensicalKitPackageSourceKind.Git:
+                        return "Git";
+                    case NonsensicalKitPackageSourceKind.Local:
+                        return "file:";
+                    case NonsensicalKitPackageSourceKind.Missing:
+                        return "未安装";
+                    default:
+                        return "其他";
+                }
+            }
+
+            return "未安装";
         }
 
         private void DrawPackageItem(int index)
@@ -514,11 +581,12 @@ namespace NonsensicalKit.Core.Editor
             EditorGUILayout.BeginVertical("box");
             EditorGUILayout.BeginHorizontal();
 
-            EditorGUI.BeginDisabledGroup(_isImporting);
+            EditorGUI.BeginDisabledGroup(NonsensicalPackageImportSession.IsRunning);
             _selected[index] = EditorGUILayout.Toggle(_selected[index], GUILayout.Width(18));
             EditorGUI.EndDisabledGroup();
 
             GUILayout.Label(package.DisplayName, EditorStyles.boldLabel, GUILayout.Width(96));
+            GUILayout.Label(GetImportStatusLabel(index), GUILayout.Width(56));
             EditorGUILayout.SelectableLabel(currentUrl, EditorStyles.miniLabel, GUILayout.Height(18));
             if (GUILayout.Button("复制 URL", GUILayout.Width(80)))
             {
@@ -789,148 +857,38 @@ namespace NonsensicalKit.Core.Editor
 
         private void StartImportSequential()
         {
-            if (_isImporting)
-            {
-                EditorUtility.DisplayDialog("正在导入", "已有导入任务在进行中。", "OK");
-                return;
-            }
-
             EditorPrefs.SetBool(EditorPrefKeyDoNotAutoShow, _dontShowAgain);
             EditorPrefs.SetString(EditorPrefKeyLastSource, _currentSource.ToString());
 
-            _importQueue.Clear();
-            for (int i = 0; i < _selected.Length; i++)
+            var indices = new List<int>();
+            if (_selected != null)
             {
-                if (_selected[i])
+                for (int i = 0; i < _selected.Length; i++)
                 {
-                    _importQueue.Enqueue(i);
+                    if (_selected[i])
+                    {
+                        indices.Add(i);
+                    }
                 }
             }
 
-            if (_importQueue.Count == 0)
+            if (!NonsensicalPackageImportSession.TryBegin(_currentSource, indices.ToArray(), out string error))
             {
-                EditorUtility.DisplayDialog("未选择", "请先勾选至少一个要导入的包。", "OK");
-                return;
+                EditorUtility.DisplayDialog("无法开始导入", error, "OK");
             }
-
-            _isImporting = true;
-            _importedCount = 0;
-            _totalToImport = _importQueue.Count;
-            _currentAddRequest = null;
-            _currentPackageIndex = -1;
-
-            EditorApplication.update -= PollRequests;
-            EditorApplication.update += PollRequests;
-
-            Debug.Log($"开始顺序导入 {_totalToImport} 个包 (来源: {_currentSource})...");
-            StartNextAdd();
-        }
-
-        private void StartNextAdd()
-        {
-            if (_importQueue.Count == 0)
-            {
-                CompleteImport();
-                return;
-            }
-
-            _currentPackageIndex = _importQueue.Dequeue();
-            string url = NonsensicalKitTrackedPackages.All[_currentPackageIndex].GetUrl(_currentSource);
-            url = url.Trim();
-
-            if (string.IsNullOrEmpty(url))
-            {
-                Debug.LogError($"包 {NonsensicalKitTrackedPackages.All[_currentPackageIndex].DisplayName} 的 {_currentSource} URL 为空。跳过此包。");
-                _importedCount++;
-                StartNextAdd();
-                return;
-            }
-
-            try
-            {
-                _currentAddRequest = Client.Add(url);
-                Debug.Log($"开始导入: {NonsensicalKitTrackedPackages.All[_currentPackageIndex].DisplayName} ({url})");
-            }
-            catch (Exception ex)
-            {
-                Debug.LogError($"请求添加包失败 ({NonsensicalKitTrackedPackages.All[_currentPackageIndex].DisplayName}): {ex.Message}");
-                _currentAddRequest = null;
-                _importedCount++;
-                StartNextAdd();
-            }
-        }
-
-        private void PollRequests()
-        {
-            if (!_isImporting)
-            {
-                return;
-            }
-
-            if (_currentAddRequest == null)
-            {
-                return;
-            }
-
-            if (!_currentAddRequest.IsCompleted)
-            {
-                float progress = Mathf.Clamp01((float)_importedCount / _totalToImport);
-                EditorUtility.DisplayProgressBar(
-                    "导入 Git 包",
-                    $"正在导入 {NonsensicalKitTrackedPackages.All[_currentPackageIndex].DisplayName}（{_currentSource}）…",
-                    progress
-                );
-                return;
-            }
-
-            string packageName = NonsensicalKitTrackedPackages.All[_currentPackageIndex].DisplayName;
-            string url = NonsensicalKitTrackedPackages.All[_currentPackageIndex].GetUrl(_currentSource);
-
-            if (_currentAddRequest.Status == StatusCode.Success)
-            {
-                Debug.Log($"<color=green>导入成功:</color> {packageName} ({url})");
-                _importedCount++;
-            }
-            else
-            {
-                Debug.LogError($"<color=red>导入失败:</color> {packageName} ({url}) - {_currentAddRequest.Error?.message}");
-                _importedCount++;
-            }
-
-            _currentAddRequest = null;
-            StartNextAdd();
-        }
-
-        private void CompleteImport()
-        {
-            FinishImportProcess();
-            AssetDatabase.Refresh();
-            Debug.Log($"导入流程完成 (来源: {_currentSource})。成功导入 {_importedCount} / {_totalToImport} 个包。");
-            EditorUtility.DisplayDialog("导入完成", $"导入任务已完成 ({_importedCount}/{_totalToImport} 成功)。请查看控制台以获得详细信息。", "OK");
-            Close();
         }
 
         private void CancelImport()
         {
             EditorPrefs.SetBool(EditorPrefKeyDoNotAutoShow, _dontShowAgain);
             EditorPrefs.SetString(EditorPrefKeyLastSource, _currentSource.ToString());
-            if (_isImporting)
+            if (NonsensicalPackageImportSession.IsRunning)
             {
-                FinishImportProcess();
-                Debug.Log("导入任务已被用户取消。");
-                EditorUtility.DisplayDialog("导入已取消", "导入任务已被取消。", "OK");
+                NonsensicalPackageImportSession.RequestCancel();
+                return;
             }
 
             Close();
-        }
-
-        private void FinishImportProcess()
-        {
-            EditorApplication.update -= PollRequests;
-            _isImporting = false;
-            _currentAddRequest = null;
-            _importQueue.Clear();
-            EditorUtility.ClearProgressBar();
         }
 
         #endregion

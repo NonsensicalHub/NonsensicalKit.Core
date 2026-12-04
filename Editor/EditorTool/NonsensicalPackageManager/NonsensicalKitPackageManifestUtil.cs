@@ -123,6 +123,36 @@ namespace NonsensicalKit.Core.Editor
             return NonsensicalKitPackageSourceKind.Other;
         }
 
+        /// <summary>
+        /// Unity 所说的 embedded：工程 <c>Packages/包名</c> 下有 package.json。
+        /// Git 导入缓存在 Library/PackageCache，不会命中这里。
+        /// </summary>
+        public static bool HasEmbeddedFolder(string projectRoot, string packageId)
+        {
+            if (string.IsNullOrEmpty(projectRoot) || string.IsNullOrEmpty(packageId))
+            {
+                return false;
+            }
+
+            if (packageId.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                return false;
+            }
+
+            string packagesRoot = Path.GetFullPath(Path.Combine(projectRoot, "Packages"));
+            string folder = Path.GetFullPath(Path.Combine(packagesRoot, packageId));
+            string prefix = packagesRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                ? packagesRoot
+                : packagesRoot + Path.DirectorySeparatorChar;
+            if (!folder.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(folder, packagesRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return Directory.Exists(folder) && File.Exists(Path.Combine(folder, "package.json"));
+        }
+
         public static bool TryGetDependency(string manifestJson, string packageId, out string value)
         {
             value = null;

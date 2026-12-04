@@ -76,6 +76,31 @@ namespace NonsensicalKit.Core.Editor.Tests
         }
 
         [Test]
+        public void HasEmbeddedFolder_IgnoresEmptyDirAndPackageCacheLayout()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "nk-embed-" + Guid.NewGuid().ToString("N"));
+            string packageId = "com.nonsensicallab.nonsensicalkit.webgl";
+            try
+            {
+                string packages = Path.Combine(root, "Packages");
+                string cache = Path.Combine(root, "Library", "PackageCache", packageId + "@abc");
+                string emptyEmbed = Path.Combine(packages, packageId);
+                Directory.CreateDirectory(cache);
+                File.WriteAllText(Path.Combine(cache, "package.json"), "{}");
+                Directory.CreateDirectory(emptyEmbed);
+
+                Assert.IsFalse(NonsensicalKitPackageManifestUtil.HasEmbeddedFolder(root, packageId));
+
+                File.WriteAllText(Path.Combine(emptyEmbed, "package.json"), "{}");
+                Assert.IsTrue(NonsensicalKitPackageManifestUtil.HasEmbeddedFolder(root, packageId));
+            }
+            finally
+            {
+                TryDeleteDirectory(root);
+            }
+        }
+
+        [Test]
         public void Inspect_MarksLocalAndGitPackages()
         {
             var statuses = NonsensicalKitPackageManifestUtil.Inspect(SampleManifest);
