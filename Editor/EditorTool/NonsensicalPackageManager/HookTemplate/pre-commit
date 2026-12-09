@@ -1,0 +1,38 @@
+#!/bin/sh
+# NonsensicalKit Package Manager
+# Git only invokes a hook named pre-commit. This file dispatches to the named checker
+# and then to a previous pre-commit copied from .git/hooks.
+# Emergency bypass: git commit --no-verify
+
+dir=$(dirname "$0")
+
+run_hook() {
+  hook=$1
+  shift
+  if [ ! -f "$hook" ]
+  then
+    return 0
+  fi
+  if [ -x "$hook" ]
+  then
+    "$hook" "$@"
+  else
+    sh "$hook" "$@"
+  fi
+}
+
+run_hook "$dir/nonsensicalkit-block-local-packages" "$@"
+status=$?
+if [ "$status" -ne 0 ]
+then
+  exit "$status"
+fi
+
+run_hook "$dir/pre-commit.previous" "$@"
+status=$?
+if [ "$status" -ne 0 ]
+then
+  exit "$status"
+fi
+
+exit 0
