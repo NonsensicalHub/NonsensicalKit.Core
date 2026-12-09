@@ -5,7 +5,7 @@ using UnityEngine;
 #if UNITY_EDITOR
 using UnityEditor;
 #endif
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
 
@@ -21,7 +21,7 @@ namespace NonsensicalKit.Tools.GUITool
         private bool _showEscapePanel;
         private GUIStyle _labelStyle;
 
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
         private Keyboard _keyboard;
         [SerializeField, ShowIf("m_unUseDefaultKey")]
         private Key m_escapeKey = Key.Escape;
@@ -60,7 +60,7 @@ namespace NonsensicalKit.Tools.GUITool
         {
             while (true)
             {
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
                 if (_keyboard == null)
                 {
                     _keyboard = Keyboard.current;

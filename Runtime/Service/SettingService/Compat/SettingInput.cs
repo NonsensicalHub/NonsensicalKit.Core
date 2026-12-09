@@ -1,5 +1,5 @@
 using UnityEngine;
-#if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
 using UnityEngine.InputSystem;
 #endif
 
@@ -12,7 +12,7 @@ namespace NonsensicalKit.Setting
     {
         public static bool GetKeyDown(KeyCode key)
         {
-#if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
             Keyboard kb = Keyboard.current;
             if (kb == null)
             {
@@ -26,12 +26,14 @@ namespace NonsensicalKit.Setting
             }
 
             return kb[mapped].wasPressedThisFrame;
-#else
+#elif ENABLE_LEGACY_INPUT_MANAGER
             return Input.GetKeyDown(key);
+#else
+            return false;
 #endif
         }
 
-#if ENABLE_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
         private static bool TryMap(KeyCode key, out Key mapped)
         {
             mapped = Key.None;

@@ -1,5 +1,5 @@
 using UnityEngine;
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
 
@@ -25,7 +25,7 @@ namespace NonsensicalKit.Tools.CameraTool
         {
             if (CanOperation)
             {
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
                 Keyboard keyboard = Keyboard.current;
                 if (keyboard == null) { return; }
 

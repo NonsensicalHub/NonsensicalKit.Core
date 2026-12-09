@@ -1,4 +1,4 @@
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
 using System;
 using System.Collections;
 using System.Collections.Generic;

@@ -5,6 +5,12 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.0.9] - 2026-12-01
+
+### Fixed
+
+- 兼容仅启用新 Input System 的工程：asmdef 同时用程序集名引用 `Unity.InputSystem`，并用 `com.unity.inputsystem` 的 versionDefine（`NSK_INPUT_SYSTEM`）门控相关代码，避免 Player 宏 `ENABLE_INPUT_SYSTEM` 已开但类型编不过。
+
 ## [0.9.0] - 2026-04-14
 
 ### Added

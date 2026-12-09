@@ -6,7 +6,7 @@ using NonsensicalKit.Tools.InputTool;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.Serialization;
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
 #endif
@@ -130,7 +130,7 @@ namespace NonsensicalKit.Tools.CameraTool
                     }
                 }
 
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
                 var inputModule = _crtEventSystem.currentInputModule;
                 if (inputModule != null && inputModule is InputSystemUIInputModule)
                 {

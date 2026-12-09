@@ -3,7 +3,7 @@ using NonsensicalKit.Core;
 using NonsensicalKit.Tools.InputTool;
 using UnityEngine;
 using UnityEngine.EventSystems;
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
 #endif
@@ -298,7 +298,7 @@ namespace NonsensicalKit.Tools.InteractionTool
                 return _eventSystem.IsPointerOverGameObject(touch.fingerId);
             }
 
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
             if (_eventSystem.currentInputModule is InputSystemUIInputModule systemUi && Pointer.current != null)
             {
                 return systemUi.GetLastRaycastResult(Pointer.current.deviceId).isValid;

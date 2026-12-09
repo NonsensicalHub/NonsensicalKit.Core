@@ -1,6 +1,6 @@
 using NonsensicalKit.Core;
 using UnityEngine;
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
 
@@ -28,7 +28,7 @@ namespace NonsensicalKit.Tools.GUITool
         [Header("Console Options")]
         [SerializeField] private bool m_restrictLogCount = true;
 
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
         [Tooltip("按下其中任意一键可切换控制台显隐（新输入系统使用 Key）。")]
         [SerializeField] private Key[] m_togglePanelKeys = { Key.Backquote };
 #else

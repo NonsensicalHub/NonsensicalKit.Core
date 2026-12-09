@@ -26,6 +26,21 @@ namespace NonsensicalKit.Core.Editor
         private const string EditorPrefKeyLastSource = "NonsensicalImporter_LastSource";
 
         /// <summary>
+        /// 单个包请求的最长等待时间（秒）。UPM 在网络不通时会长时间挂起，需要主动超时推进。
+        /// </summary>
+        private const float RequestTimeoutSeconds = 120f;
+
+        // --- SessionState 键：用于域重载后恢复导入状态 ---
+
+        private const string SessionKeyIsImporting = "NonsensicalImporter_IsImporting";
+        private const string SessionKeyQueue = "NonsensicalImporter_Queue";
+        private const string SessionKeyImportedCount = "NonsensicalImporter_ImportedCount";
+        private const string SessionKeyTotalToImport = "NonsensicalImporter_TotalToImport";
+        private const string SessionKeyCurrentIndex = "NonsensicalImporter_CurrentIndex";
+        private const string SessionKeyRequestStartTime = "NonsensicalImporter_RequestStartTime";
+        private const string SessionKeySource = "NonsensicalImporter_Source";
+
+        /// <summary>
         /// 数据源枚举。
         /// </summary>
         private enum DataSource
@@ -103,6 +118,11 @@ namespace NonsensicalKit.Core.Editor
         /// 总共需要导入的包数量。
         /// </summary>
         private int _totalToImport = 0;
+
+        /// <summary>
+        /// 当前请求开始时间（EditorApplication.timeSinceStartup），用于超时判断。
+        /// </summary>
+        private float _currentRequestStartTime;
 
         #endregion
 
@@ -192,6 +212,9 @@ namespace NonsensicalKit.Core.Editor
             {
                 _currentSource = DataSource.GitCode; // 默认
             }
+
+            // 域重载后恢复未完成的导入任务（重载会清掉 update 订阅和请求对象）
+            RestoreImportState();
         }
 
         /// <summary>
@@ -387,6 +410,7 @@ namespace NonsensicalKit.Core.Editor
             EditorApplication.update += PollRequests;
 
             Debug.Log($"开始顺序导入 {_totalToImport} 个包 (来源: {_currentSource})...");
+            SaveImportState();
             StartNextAdd();
         }
 
@@ -397,38 +421,49 @@ namespace NonsensicalKit.Core.Editor
         {
             if (_importQueue.Count == 0)
             {
+                _currentPackageIndex = -1;
                 CompleteImport();
                 return;
             }
 
             _currentPackageIndex = _importQueue.Dequeue();
-
-            // 根据当前数据源选择 URL
-            string url = _currentSource == DataSource.GitCode
-                ? FixedPackages[_currentPackageIndex].gitCodeUrl
-                : FixedPackages[_currentPackageIndex].gitHubUrl;
-
-            url = url.Trim();
+            string url = GetCurrentUrl(_currentPackageIndex);
 
             if (string.IsNullOrEmpty(url))
             {
                 Debug.LogError($"包 {FixedPackages[_currentPackageIndex].name} 的 {_currentSource} URL 为空。跳过此包。");
-                _importedCount++; // 也算作已处理
-                StartNextAdd(); // 继续下一个
+                _importedCount++;
+                _currentPackageIndex = -1;
+                StartNextAdd();
+                return;
+            }
+
+            // 已安装的包直接跳过，避免重复 Add 触发 UPM 整轮依赖解析（网络上表现为长时间卡住）
+            string packageIdentifier = GetPackageIdentifier(url);
+            if (!string.IsNullOrEmpty(packageIdentifier) && IsPackageInstalled(packageIdentifier))
+            {
+                Debug.Log($"<color=green>跳过已安装的包:</color> {FixedPackages[_currentPackageIndex].name} ({packageIdentifier})");
+                _importedCount++;
+                _currentPackageIndex = -1;
+                SaveImportState();
+                StartNextAdd();
                 return;
             }
 
             try
             {
                 _currentAddRequest = Client.Add(url);
+                _currentRequestStartTime = (float)EditorApplication.timeSinceStartup;
                 Debug.Log($"开始导入: {FixedPackages[_currentPackageIndex].name} ({url})");
+                SaveImportState();
             }
             catch (Exception ex)
             {
                 Debug.LogError($"请求添加包失败 ({FixedPackages[_currentPackageIndex].name}): {ex.Message}");
-                // 遇到错误也继续下一个
                 _currentAddRequest = null;
-                _importedCount++; // 也算作已处理
+                _currentPackageIndex = -1;
+                _importedCount++;
+                SaveImportState();
                 StartNextAdd();
             }
         }
@@ -446,39 +481,51 @@ namespace NonsensicalKit.Core.Editor
                 return;
             }
 
+            string packageName = FixedPackages[_currentPackageIndex].name;
+            float elapsed = (float)EditorApplication.timeSinceStartup - _currentRequestStartTime;
+
             if (!_currentAddRequest.IsCompleted)
             {
-                // 请求未完成，更新进度条
-                float progress = Mathf.Clamp01((float)_importedCount / _totalToImport);
+                // 超时保护：UPM 的 AddRequest 无法取消，但不再等待，直接处理下一个包
+                if (elapsed > RequestTimeoutSeconds)
+                {
+                    Debug.LogError($"<color=red>导入超时:</color> {packageName} 等待超过 {RequestTimeoutSeconds:F0} 秒，跳过并继续下一个包。请检查网络或 UPM 代理设置。");
+                    _currentAddRequest = null;
+                    _currentPackageIndex = -1;
+                    _importedCount++;
+                    SaveImportState();
+                    StartNextAdd();
+                    return;
+                }
+
+                // 阶段进度：当前包按 0.5 计权，首包完成前也能看到推进；同时显示等待秒数
+                float progress = Mathf.Clamp01((_importedCount + 0.5f) / Mathf.Max(1, _totalToImport));
                 EditorUtility.DisplayProgressBar(
                     "Importing Git Packages",
-                    $"Importing {FixedPackages[_currentPackageIndex].name} from {_currentSource}...",
+                    $"正在导入 {packageName}（第 {_importedCount + 1}/{_totalToImport} 个，来源 {_currentSource}）... 已等待 {elapsed:F0} 秒",
                     progress
                 );
                 return;
             }
 
             // 请求已完成
-            string packageName = FixedPackages[_currentPackageIndex].name;
-            string url = _currentSource == DataSource.GitCode
-                ? FixedPackages[_currentPackageIndex].gitCodeUrl
-                : FixedPackages[_currentPackageIndex].gitHubUrl;
+            string url = GetCurrentUrl(_currentPackageIndex);
 
             if (_currentAddRequest.Status == StatusCode.Success)
             {
                 Debug.Log($"<color=green>导入成功:</color> {packageName} ({url})");
-                _importedCount++;
             }
             else
             {
                 Debug.LogError($"<color=red>导入失败:</color> {packageName} ({url}) - {_currentAddRequest.Error?.message}");
-                // 即使失败也计入已处理，继续下一个
-                _importedCount++;
             }
 
-            // 清理当前请求，准备下一个
+            // 即使失败也计入已处理，继续下一个
+            _importedCount++;
             _currentAddRequest = null;
-            StartNextAdd(); // 这会检查队列是否为空并调用 CompleteImport
+            _currentPackageIndex = -1;
+            SaveImportState();
+            StartNextAdd();
         }
 
         /// <summary>
@@ -518,8 +565,142 @@ namespace NonsensicalKit.Core.Editor
             EditorApplication.update -= PollRequests;
             _isImporting = false;
             _currentAddRequest = null;
+            _currentPackageIndex = -1;
             _importQueue.Clear();
+            ClearImportState();
             EditorUtility.ClearProgressBar();
+        }
+
+        /// <summary>
+        /// 获取当前数据源下指定包的 URL。
+        /// </summary>
+        private string GetCurrentUrl(int index)
+        {
+            string url = _currentSource == DataSource.GitCode
+                ? FixedPackages[index].gitCodeUrl
+                : FixedPackages[index].gitHubUrl;
+            return url == null ? string.Empty : url.Trim();
+        }
+
+        /// <summary>
+        /// 从 Git URL 推导 Unity 包名，例如 NonsensicalKit.Core.git -> com.nonsensicallab.nonsensicalkit.core。
+        /// </summary>
+        private static string GetPackageIdentifier(string url)
+        {
+            int lastSlash = url.LastIndexOf('/');
+            string repo = lastSlash >= 0 ? url.Substring(lastSlash + 1) : url;
+            if (repo.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+                repo = repo.Substring(0, repo.Length - 4);
+
+            int dot = repo.IndexOf('.');
+            string shortName = dot > 0 ? repo.Substring(dot + 1) : repo;
+            return string.IsNullOrEmpty(shortName)
+                ? string.Empty
+                : "com.nonsensicallab.nonsensicalkit." + shortName.ToLowerInvariant();
+        }
+
+        /// <summary>
+        /// 检查包是否已安装（包括 embedded、file: 和 git 来源）。
+        /// </summary>
+        private static bool IsPackageInstalled(string packageIdentifier)
+        {
+            foreach (var info in UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages())
+            {
+                if (string.Equals(info.name, packageIdentifier, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 将当前导入状态写入 SessionState，供域重载后恢复。
+        /// </summary>
+        private void SaveImportState()
+        {
+            SessionState.SetBool(SessionKeyIsImporting, _isImporting);
+            SessionState.SetInt(SessionKeyImportedCount, _importedCount);
+            SessionState.SetInt(SessionKeyTotalToImport, _totalToImport);
+            SessionState.SetInt(SessionKeyCurrentIndex, _currentPackageIndex);
+            SessionState.SetFloat(SessionKeyRequestStartTime, _currentRequestStartTime);
+            SessionState.SetString(SessionKeySource, _currentSource.ToString());
+            SessionState.SetString(SessionKeyQueue, string.Join(",", _importQueue.ToArray()));
+        }
+
+        /// <summary>
+        /// 域重载后恢复导入状态：重建队列并重新发起当前包的请求。
+        /// UPM 对同一包的 Add 是幂等的，重新发起不会造成重复安装。
+        /// </summary>
+        private void RestoreImportState()
+        {
+            if (!SessionState.GetBool(SessionKeyIsImporting, false))
+                return;
+
+            _isImporting = true;
+            _importedCount = SessionState.GetInt(SessionKeyImportedCount, 0);
+            _totalToImport = SessionState.GetInt(SessionKeyTotalToImport, 0);
+            string source = SessionState.GetString(SessionKeySource, DataSource.GitCode.ToString());
+            if (Enum.TryParse(source, out DataSource restoredSource))
+                _currentSource = restoredSource;
+
+            _importQueue.Clear();
+            string queue = SessionState.GetString(SessionKeyQueue, string.Empty);
+            if (!string.IsNullOrEmpty(queue))
+            {
+                foreach (string part in queue.Split(','))
+                {
+                    if (int.TryParse(part, out int index))
+                        _importQueue.Enqueue(index);
+                }
+            }
+
+            int currentIndex = SessionState.GetInt(SessionKeyCurrentIndex, -1);
+            _currentPackageIndex = currentIndex;
+            if (currentIndex >= 0 && currentIndex < FixedPackages.Length)
+            {
+                // 旧请求对象已随域重载失效，重新发起 Add；已安装的包会被 UPM 直接判定成功
+                string url = GetCurrentUrl(currentIndex);
+                try
+                {
+                    _currentAddRequest = Client.Add(url);
+                    _currentRequestStartTime = (float)EditorApplication.timeSinceStartup;
+                    Debug.Log($"域重载后恢复导入: {FixedPackages[currentIndex].name} ({url})");
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError($"恢复导入请求失败 ({FixedPackages[currentIndex].name}): {ex.Message}");
+                    _currentAddRequest = null;
+                    _currentPackageIndex = -1;
+                    _importedCount++;
+                }
+            }
+            else
+            {
+                // 重载恰好发生在两个包之间：没有待轮询的请求，直接推进队列
+                _currentPackageIndex = -1;
+            }
+
+            EditorApplication.update -= PollRequests;
+            EditorApplication.update += PollRequests;
+            Debug.Log($"已恢复导入任务（{_importedCount}/{_totalToImport}），继续处理剩余包。");
+
+            if (_currentAddRequest == null && _importQueue.Count > 0)
+                StartNextAdd();
+            else if (_currentAddRequest == null && _importQueue.Count == 0)
+                CompleteImport();
+        }
+
+        /// <summary>
+        /// 清除 SessionState 中的导入状态。
+        /// </summary>
+        private static void ClearImportState()
+        {
+            SessionState.EraseBool(SessionKeyIsImporting);
+            SessionState.EraseString(SessionKeyQueue);
+            SessionState.EraseInt(SessionKeyImportedCount);
+            SessionState.EraseInt(SessionKeyTotalToImport);
+            SessionState.EraseInt(SessionKeyCurrentIndex);
+            SessionState.EraseFloat(SessionKeyRequestStartTime);
+            SessionState.EraseString(SessionKeySource);
         }
 
         #endregion

@@ -24,7 +24,6 @@ namespace NonsensicalKit.Setting
         public event Action OnReady;
         public event Action<string, SettingValue> OnApplied;
         public event Action OnRestartRequired;
-        public event Action OnSchemaChanged; // 预留：运行时热重载 Schema 时触发
 
         private readonly SettingStore _store = new SettingStore();
         private readonly Dictionary<string, SettingValue> _committed = new Dictionary<string, SettingValue>();

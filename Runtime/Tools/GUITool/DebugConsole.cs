@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
 
@@ -72,7 +72,7 @@ namespace NonsensicalKit.Tools.GUITool
 
         private void Update()
         {
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
             if (Keyboard.current.backquoteKey.wasPressedThisFrame)
             {
                 SwitchVisible();

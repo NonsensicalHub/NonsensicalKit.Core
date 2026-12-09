@@ -717,9 +717,17 @@ namespace NonsensicalKit.Core.DagLogicNode
                 }
             }
 
-            CrtSelectNode = initialNode;
-            if (CrtSelectNode != null)
+            if (initialNode == null)
             {
+                return;
+            }
+
+            // 与运行时切换相同：默认节点若配置了自动跳转，应落到最终节点。
+            DoSwitchNode(initialNode, false, null);
+
+            if (CrtSelectNode == null)
+            {
+                CrtSelectNode = initialNode;
                 SetActivationChain(new List<DagRuntimeNode> { CrtSelectNode });
                 LastSwitchContext = new DagSwitchContext(null, CrtSelectNode);
                 Publish(DagLogicNodeEnum.NodeEnter, CrtSelectNode.NodeID);

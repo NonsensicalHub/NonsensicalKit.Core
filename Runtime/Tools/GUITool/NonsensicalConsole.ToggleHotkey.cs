@@ -1,5 +1,5 @@
 using UnityEngine;
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
 
@@ -9,7 +9,7 @@ namespace NonsensicalKit.Tools.GUITool
     {
         private bool ShouldTogglePanelThisFrame()
         {
-#if ENABLE_INPUT_SYSTEM
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
             Keyboard keyboard = Keyboard.current;
             if (keyboard == null || m_togglePanelKeys == null || m_togglePanelKeys.Length == 0)
             {
