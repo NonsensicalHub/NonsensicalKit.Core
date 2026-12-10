@@ -24,7 +24,7 @@ namespace NonsensicalKit.Core.Editor
         private const string DetectTabTooltip =
             "可一键安装 Git 钩子；列出 Core / UGUI / WebGL / DigitalTwin / Simulation 五个包，把本地包改回 GitCode 或 GitHub（版本留空即为最新）。\n" +
             "改文件时备份到 Library/NonsensicalPackageManager/backup/（不进 Git）。「恢复本地包记录」仅在有备份时可用。\n" +
-            "钩子只拦截暂存区里的 manifest.json 与 packages-lock.json。工作区保持本地、不加入提交时不会拦截。\n" +
+            "钩子检查工程里的 Packages/manifest.json 与 packages-lock.json（以及它们的暂存副本）。项目包文件仍是本地包时，任意提交都会被拦截。\n" +
             "一键配置会把 .git/hooks 里正在用的钩子（不含 *.sample）复制到 .githooks；包检测脚本是 nonsensicalkit-block-local-packages，由 Git 规定的 pre-commit 入口调用。\n" +
             "「移除本地包检测」会取消 core.hooksPath，把拷来的钩子补回 .git/hooks（已有文件不覆盖），并删除本工具写入的检测脚本。\n" +
             "若 core.hooksPath 已是 .husky 等，会提示不要覆盖，以免 Husky / lefthook 失效（本工具不会从那些目录复制钩子）。\n" +

@@ -20,6 +20,28 @@ namespace NonsensicalKit.Core.Editor.Tests
 }
 ";
 
+        private static readonly string SampleGitManifest = @"{
+  ""dependencies"": {
+    ""com.nonsensicallab.nonsensicalkit.core"": ""https://gitcode.com/NonsensicalLab/NonsensicalKit.Core.git"",
+    ""com.nonsensicallab.nonsensicalkit.ugui"": ""https://gitcode.com/NonsensicalLab/NonsensicalKit.UGUI.git"",
+    ""com.unity.ugui"": ""2.0.0""
+  }
+}
+";
+
+        private static readonly string SampleGitLock = @"{
+  ""dependencies"": {
+    ""com.nonsensicallab.nonsensicalkit.core"": {
+      ""version"": ""https://gitcode.com/NonsensicalLab/NonsensicalKit.Core.git"",
+      ""depth"": 0,
+      ""source"": ""git"",
+      ""dependencies"": {},
+      ""hash"": ""0123456789abcdef0123456789abcdef01234567""
+    }
+  }
+}
+";
+
         private static readonly string SampleLock = @"{
   ""dependencies"": {
     ""com.nonsensicallab.nonsensicalkit.core"": {
@@ -232,7 +254,7 @@ namespace NonsensicalKit.Core.Editor.Tests
         }
 
         [Test]
-        public void PreCommitHook_BlocksStagedLocalManifest_AllowsUnstagedLocal()
+        public void PreCommitHook_BlocksWhenProjectPackageFilesContainLocal()
         {
             if (!TryRunGit(null, "version", out _, out _))
             {
@@ -257,17 +279,21 @@ namespace NonsensicalKit.Core.Editor.Tests
 
                 File.WriteAllText(Path.Combine(root, "readme.txt"), "ok");
                 Assert.IsTrue(TryRunGit(root, "add readme.txt", out _, out error), error);
-                Assert.IsTrue(TryRunGit(root, "commit -m first", out _, out error), error);
-
-                Assert.IsTrue(TryRunGit(root, "add Packages/manifest.json", out _, out error), error);
-                bool committed = TryRunGit(root, "commit -m local-pkg", out _, out error);
-                Assert.IsFalse(committed, "暂存了本地包的 manifest 时钩子应拦截。");
+                bool committed = TryRunGit(root, "commit -m other-files-only", out _, out error);
+                Assert.IsFalse(committed, "工作区包文件仍是本地包时，即使没暂存 manifest 也应拦截。");
                 StringAssert.Contains("NonsensicalKit", error);
 
-                Assert.IsTrue(TryRunGit(root, "reset HEAD", out _, out error), error);
-                File.WriteAllText(Path.Combine(root, "note.txt"), "still local in working tree");
+                Assert.IsTrue(TryRunGit(root, "add Packages/manifest.json", out _, out error), error);
+                committed = TryRunGit(root, "commit -m local-pkg", out _, out error);
+                Assert.IsFalse(committed, "暂存了本地包的 manifest 时钩子应拦截。");
+
+                File.WriteAllText(Path.Combine(root, "Packages", "manifest.json"), SampleGitManifest, new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(root, "Packages", "packages-lock.json"), SampleGitLock, new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(root, "note.txt"), "git sources on disk");
                 Assert.IsTrue(TryRunGit(root, "add note.txt", out _, out error), error);
-                Assert.IsTrue(TryRunGit(root, "commit -m other-files-only", out _, out error), error);
+                Assert.IsTrue(
+                    TryRunGit(root, "commit -m after-convert", out _, out error),
+                    "项目包文件已改回 Git 后应能提交其它文件。 " + error);
             }
             finally
             {
@@ -283,7 +309,7 @@ namespace NonsensicalKit.Core.Editor.Tests
                 Assert.Ignore("本机没有 git，跳过钩子集成测试。");
             }
 
-            string root = CreateTempProject(SampleManifest, SampleLock);
+            string root = CreateTempProject(SampleGitManifest, SampleGitLock);
             try
             {
                 Assert.IsTrue(TryRunGit(root, "init", out _, out string error), error);
@@ -327,10 +353,13 @@ namespace NonsensicalKit.Core.Editor.Tests
                 Assert.IsTrue(TryRunGit(root, "commit -m first", out _, out error), error);
                 Assert.IsTrue(File.Exists(Path.Combine(root, "previous-hook.flag")), "原来的 pre-commit 应被串联执行。");
 
-                Assert.IsTrue(TryRunGit(root, "add Packages/manifest.json", out _, out error), error);
+                File.WriteAllText(Path.Combine(root, "Packages", "manifest.json"), SampleManifest, new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(root, "Packages", "packages-lock.json"), SampleLock, new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(root, "note.txt"), "now local on disk");
+                Assert.IsTrue(TryRunGit(root, "add note.txt", out _, out error), error);
                 File.Delete(Path.Combine(root, "previous-hook.flag"));
                 bool committed = TryRunGit(root, "commit -m local-pkg", out _, out error);
-                Assert.IsFalse(committed, "暂存了本地包时应先拦截，不能跑到原来的 pre-commit。");
+                Assert.IsFalse(committed, "项目包文件变成本地包后应先拦截，不能跑到原来的 pre-commit。");
                 Assert.IsFalse(File.Exists(Path.Combine(root, "previous-hook.flag")));
             }
             finally

@@ -1,17 +1,23 @@
 #!/bin/sh
 # NonsensicalKit Package Manager
-# Block committing local file: packages of NonsensicalKit.
+# Block commits while the project's package files still contain local NonsensicalKit packages.
+# Checks Packages/manifest.json and Packages/packages-lock.json on disk (working tree),
+# and also the staged copies if those files are in the index.
 # Invoked by .githooks/pre-commit. Emergency bypass: git commit --no-verify
 
 fail=0
 files=""
 
+root=$(git rev-parse --show-toplevel 2>/dev/null) || root="."
+
+manifest_pattern='"com\.nonsensicallab\.nonsensicalkit\.(core|ugui|webgl|digitaltwin|simulation)"[[:space:]]*:[[:space:]]*"file:'
+
 manifest_has_local() {
-  printf '%s\n' "$1" | grep -E '"com\.nonsensicallab\.nonsensicalkit\.(core|ugui|webgl|digitaltwin|simulation)"[[:space:]]*:[[:space:]]*"file:' >/dev/null 2>&1
+  grep -E "$manifest_pattern" >/dev/null 2>&1
 }
 
 lock_has_local() {
-  printf '%s\n' "$1" | awk '
+  awk '
     /"com\.nonsensicallab\.nonsensicalkit\.(core|ugui|webgl|digitaltwin|simulation)":[ \t]*[{]/ { hit=1; next }
     hit && /"source": "local"/ { found=1; exit }
     hit && /"source":/ { hit=0 }
@@ -19,30 +25,41 @@ lock_has_local() {
   '
 }
 
+mark() {
+  fail=1
+  files="$files $1"
+}
+
+if [ -f "$root/Packages/manifest.json" ] && manifest_has_local < "$root/Packages/manifest.json"
+then
+  mark "Packages/manifest.json"
+fi
+
+if [ -f "$root/Packages/packages-lock.json" ] && lock_has_local < "$root/Packages/packages-lock.json"
+then
+  mark "Packages/packages-lock.json"
+fi
+
 if git diff --cached --name-only -- Packages/manifest.json | grep -q .
 then
-  content=$(git show ":Packages/manifest.json" 2>/dev/null || true)
-  if manifest_has_local "$content"
+  if git show ":Packages/manifest.json" 2>/dev/null | manifest_has_local
   then
-    fail=1
-    files="$files Packages/manifest.json"
+    mark "index:Packages/manifest.json"
   fi
 fi
 
 if git diff --cached --name-only -- Packages/packages-lock.json | grep -q .
 then
-  content=$(git show ":Packages/packages-lock.json" 2>/dev/null || true)
-  if lock_has_local "$content"
+  if git show ":Packages/packages-lock.json" 2>/dev/null | lock_has_local
   then
-    fail=1
-    files="$files Packages/packages-lock.json"
+    mark "index:Packages/packages-lock.json"
   fi
 fi
 
 if [ "$fail" -ne 0 ]
 then
   echo "NonsensicalKit: blocked commit of local file: packages." >&2
-  echo "NonsensicalKit: 暂存区含有本地包，请先用 Package Manager 的「包检测」改回 Git 源后再提交。" >&2
+  echo "NonsensicalKit: 项目 Packages/manifest.json 或 packages-lock.json 含有本地包，请先用 Package Manager 的「包检测」改回 Git 源后再提交。" >&2
   echo "Files:$files" >&2
   echo "Force: git commit --no-verify" >&2
   exit 1

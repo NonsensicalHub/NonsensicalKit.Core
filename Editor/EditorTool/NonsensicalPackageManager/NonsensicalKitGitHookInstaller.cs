@@ -200,7 +200,7 @@ namespace NonsensicalKit.Core.Editor
 
             if (status.HooksPathConfigured && status.HookFilePresent)
             {
-                status.Summary = "已配置：提交暂存的本地包时会被拦截。";
+                status.Summary = "已配置：项目包文件含有本地包时，提交会被拦截。";
             }
             else if (status.HasConflictingHooksPath)
             {
@@ -492,7 +492,7 @@ namespace NonsensicalKit.Core.Editor
                 skipped.Add(HookFileName);
             }
 
-            if (!File.Exists(checkDest))
+            if (!File.Exists(checkDest) || IsOurHook(checkDest))
             {
                 WriteHookFromTemplate(checkDest, Path.Combine(templateDir, CheckHookFileName));
             }
