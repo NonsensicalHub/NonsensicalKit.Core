@@ -16,7 +16,7 @@ MonoBehaviour:
     ConfigID: IDab794780
     m_UseSettingPanel: 1
     m_Panel:
-      m_ToggleKey: 282
+      m_ToggleKey: 27
       m_X: 80
       m_Y: 60
       m_W: 920

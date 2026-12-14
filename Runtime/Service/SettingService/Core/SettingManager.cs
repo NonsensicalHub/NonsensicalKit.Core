@@ -19,7 +19,11 @@ namespace NonsensicalKit.Setting
         public SettingSchema Schema { get; private set; }
         public SettingPanelConfig PanelConfig { get; private set; }
         public bool ShowAdvanced { get; set; }
+        public bool DeveloperMode { get; private set; }
         public bool HasPendingRestart { get; private set; }
+
+        /// <summary>开发者模式开关变化。集成层据此挂载或移除调试控制台。</summary>
+        public event Action<bool> DeveloperModeChanged;
 
         public event Action OnReady;
         public event Action<string, SettingValue> OnApplied;
@@ -73,6 +77,7 @@ namespace NonsensicalKit.Setting
             }
 
             ShowAdvanced = PanelConfig.ShowAdvancedByDefault;
+            DeveloperMode = PlayerPrefs.GetInt(DeveloperModeKey, 0) == 1;
 
             if (_providers.Count == 0)
             {
@@ -518,9 +523,6 @@ namespace NonsensicalKit.Setting
                     ApplyPending(true);
                     RestartApplication();
                     break;
-                case "exitApplication":
-                    ExitApplication();
-                    break;
                 case "openLogFolder":
                     OpenFolder(Application.consoleLogPath);
                     break;
@@ -560,6 +562,39 @@ namespace NonsensicalKit.Setting
             {
                 _panel.ToggleVisible();
             }
+        }
+
+        /// <summary>WebGL 无法退出进程，面板不显示退出按钮。</summary>
+        public static bool CanQuit
+        {
+            get { return Application.platform != RuntimePlatform.WebGLPlayer; }
+        }
+
+        /// <summary>立即切换开发者模式并记住。勾选后由监听方挂上调试控制台。</summary>
+        public void SetDeveloperMode(bool enabled)
+        {
+            if (DeveloperMode == enabled)
+            {
+                return;
+            }
+
+            DeveloperMode = enabled;
+            PlayerPrefs.SetInt(DeveloperModeKey, enabled ? 1 : 0);
+            PlayerPrefs.Save();
+            if (DeveloperModeChanged != null)
+            {
+                DeveloperModeChanged(enabled);
+            }
+        }
+
+        /// <summary>退出程序。编辑器中停止 Play。</summary>
+        public void Quit()
+        {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
         }
 
         /// <summary>编辑器退出 Play 时调用，还原系统快照。</summary>
@@ -1017,14 +1052,7 @@ namespace NonsensicalKit.Setting
 #endif
         }
 
-        private static void ExitApplication()
-        {
-#if UNITY_EDITOR
-            UnityEditor.EditorApplication.isPlaying = false;
-#else
-            Application.Quit();
-#endif
-        }
+        private const string DeveloperModeKey = "NONSENSICAL_SETTING_DEVELOPER_MODE";
 
         private static void OpenFolder(string fileOrDir)
         {

@@ -42,7 +42,7 @@ namespace NonsensicalKit.Core.Service.Setting
     [Serializable]
     public class SettingPanelConfigSerialized
     {
-        public KeyCode m_ToggleKey = KeyCode.F1;
+        public KeyCode m_ToggleKey = KeyCode.Escape;
         public float m_X = 80f;
         public float m_Y = 60f;
         public float m_W = 920f;

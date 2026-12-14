@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [1.0.9] - 2026-12-01
 
+### Added
+
+- 「包检测」增加「还原 hooksPath」：取消本仓库的 `core.hooksPath`，让 Git 重新使用默认 `.git/hooks`。
+
+### Changed
+
+- Package Manager 本地包检测钩子改为写入 Git 当前使用的钩子目录（默认 `.git/hooks`），在已有 `pre-commit` 中插入带标记的调用，不再设置 `core.hooksPath`，也不再复制整棵钩子树。
+
 ### Fixed
 
 - 兼容仅启用新 Input System 的工程：asmdef 同时用程序集名引用 `Unity.InputSystem`，并用 `com.unity.inputsystem` 的 versionDefine（`NSK_INPUT_SYSTEM`）门控相关代码，避免 Player 宏 `ENABLE_INPUT_SYSTEM` 已开但类型编不过。

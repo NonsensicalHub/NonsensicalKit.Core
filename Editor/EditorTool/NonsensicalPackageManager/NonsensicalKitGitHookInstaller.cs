@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -11,11 +10,12 @@ namespace NonsensicalKit.Core.Editor
     public sealed class NonsensicalKitGitHookStatus
     {
         public bool IsGitRepository;
-        public bool HookFilePresent;
+        public bool IsInstalled;
+        public string ActiveHooksDirectory;
         public string HooksPath;
-        public bool HooksPathConfigured;
-        public bool HasConflictingHooksPath;
         public bool CanUninstall;
+        public bool CanResetHooksPath;
+        public string LocalHooksPath;
         public string Summary;
     }
 
@@ -120,11 +120,12 @@ namespace NonsensicalKit.Core.Editor
 
     public static class NonsensicalKitGitHookInstaller
     {
-        public const string HooksDirectoryName = ".githooks";
-        public const string HookFileName = "pre-commit";
         public const string CheckHookFileName = "nonsensicalkit-block-local-packages";
-        public const string PreviousHookFileName = "pre-commit.previous";
+        public const string HookFileName = "pre-commit";
+        public const string BeginMarker = "# BEGIN NonsensicalKit Package Manager";
+        public const string EndMarker = "# END NonsensicalKit Package Manager";
         private const string HookMarker = "NonsensicalKit Package Manager";
+        private const string LegacyPreviousHookFileName = "pre-commit.previous";
 
         public static string LocateTemplateDirectory()
         {
@@ -166,69 +167,66 @@ namespace NonsensicalKit.Core.Editor
         public static NonsensicalKitGitHookStatus Query(string projectRoot)
         {
             var status = new NonsensicalKitGitHookStatus();
-            string hookPath = Path.Combine(projectRoot, HooksDirectoryName, HookFileName);
-            string checkPath = Path.Combine(projectRoot, HooksDirectoryName, CheckHookFileName);
-            bool ourHook = IsOurHook(hookPath);
-            status.HookFilePresent = ourHook && File.Exists(checkPath);
-
             if (!LooksLikeGitWorkTree(projectRoot))
             {
-                status.IsGitRepository = false;
                 status.Summary = "当前工程不是 Git 仓库。";
                 return status;
             }
 
-            bool gotHooksPath = NonsensicalGitCli.TryRun(
-                projectRoot,
-                "config --local --get core.hooksPath",
-                out string hooksPath,
-                out string gitError);
-            if (!gotHooksPath && IsNotGitRepositoryError(gitError))
+            if (!TryGetActiveHooksDirectory(projectRoot, out string hooksDir, out string hooksPath, out string gitError))
             {
-                status.IsGitRepository = false;
-                status.Summary = "当前工程不是 Git 仓库。";
+                if (IsNotGitRepositoryError(gitError))
+                {
+                    status.Summary = "当前工程不是 Git 仓库。";
+                    return status;
+                }
+
+                status.IsGitRepository = true;
+                status.Summary = "无法解析 Git 钩子目录: " + gitError;
                 return status;
             }
 
             status.IsGitRepository = true;
-            status.HooksPath = gotHooksPath ? hooksPath : string.Empty;
-            status.HooksPathConfigured = IsProjectHooksPath(projectRoot, status.HooksPath);
-            status.HasConflictingHooksPath = !string.IsNullOrEmpty(status.HooksPath) && !status.HooksPathConfigured;
-            status.CanUninstall = status.HooksPathConfigured
-                                  || ourHook
-                                  || File.Exists(checkPath);
+            status.ActiveHooksDirectory = hooksDir;
+            status.HooksPath = hooksPath ?? string.Empty;
+            NonsensicalGitCli.TryRun(projectRoot, "config --local --get core.hooksPath", out string localHooksPath, out _);
+            status.LocalHooksPath = localHooksPath ?? string.Empty;
+            status.CanResetHooksPath = !string.IsNullOrEmpty(status.LocalHooksPath);
 
-            if (status.HooksPathConfigured && status.HookFilePresent)
+            string preCommit = Path.Combine(hooksDir, HookFileName);
+            string checkPath = Path.Combine(hooksDir, CheckHookFileName);
+            string preCommitText = TryReadNormalized(preCommit);
+            bool hasSnippet = HasSnippet(preCommitText);
+            bool legacy = IsLegacyDispatcherContent(preCommitText);
+            bool hasCheck = File.Exists(checkPath);
+            status.IsInstalled = (hasSnippet || legacy) && hasCheck;
+            status.CanUninstall = hasSnippet || legacy || hasCheck;
+
+            string dirLabel = DescribeHooksDir(projectRoot, hooksDir);
+            string framework = RecognizeHookFramework(hooksPath);
+            if (!string.IsNullOrEmpty(framework))
             {
-                status.Summary = "已配置：项目包文件含有本地包时，提交会被拦截。";
+                dirLabel += "，" + framework;
             }
-            else if (status.HasConflictingHooksPath)
+
+            if (status.IsInstalled)
             {
-                status.Summary = DescribeConflictingHooksPath(status.HooksPath);
+                status.Summary = "已配置（" + dirLabel + "）：项目包文件含有本地包时，提交会被拦截。同事克隆后需各自配置一次。";
             }
-            else if (File.Exists(hookPath) && !ourHook)
+            else if ((hasSnippet || legacy) && !hasCheck)
             {
-                status.Summary = ".githooks/pre-commit 已存在且不是本工具入口，一键配置不会覆盖。" +
-                                 "若需拦截本地包，请在该文件中调用 " + CheckHookFileName +
-                                 "，或先移走冲突文件再配置。";
-            }
-            else if (status.HooksPathConfigured && File.Exists(hookPath) && !File.Exists(checkPath))
-            {
-                status.Summary = "core.hooksPath 已指向 .githooks，但缺少 " + CheckHookFileName + "，请重新一键配置。";
-            }
-            else if (status.HookFilePresent)
-            {
-                status.Summary = "已有 .githooks 钩子文件，但 core.hooksPath 尚未指向它。";
+                status.Summary = "pre-commit 已插入检测，但缺少 " + CheckHookFileName + "，请重新一键配置。";
             }
             else
             {
-                status.Summary = "未配置。";
+                status.Summary = "未配置。一键配置会把检测写入 Git 当前使用的钩子目录（" + dirLabel +
+                                 "），不修改 core.hooksPath。同事克隆后不会自动启用。";
             }
 
             return status;
         }
 
-        public static bool TryInstall(string projectRoot, bool overwriteExistingHooksPath, out string message)
+        public static bool TryInstall(string projectRoot, out string message)
         {
             var status = Query(projectRoot);
             if (!status.IsGitRepository)
@@ -237,31 +235,24 @@ namespace NonsensicalKit.Core.Editor
                 return false;
             }
 
-            if (status.HasConflictingHooksPath && !overwriteExistingHooksPath)
+            string template = LocateTemplate();
+            if (!File.Exists(template))
             {
-                message = DescribeConflictingHooksPath(status.HooksPath);
+                message = "找不到钩子模板: " + template;
                 return false;
             }
 
-            string templateDir = LocateTemplateDirectory();
-            string checkTemplate = Path.Combine(templateDir, CheckHookFileName);
-            string dispatcherTemplate = Path.Combine(templateDir, HookFileName);
-            if (!File.Exists(checkTemplate) || !File.Exists(dispatcherTemplate))
+            if (!TryGetActiveHooksDirectory(projectRoot, out string hooksDir, out string hooksPath, out string gitError))
             {
-                message = "找不到钩子模板: " + templateDir;
+                message = "无法解析 Git 钩子目录: " + gitError;
                 return false;
             }
 
-            string destDir = Path.Combine(projectRoot, HooksDirectoryName);
-            int copiedCount;
-            string previousNote;
-            bool keptForeignPreCommit;
-            var skipped = new List<string>();
             try
             {
-                Directory.CreateDirectory(destDir);
-                copiedCount = CopyExistingGitHooks(projectRoot, destDir, skipped, out previousNote);
-                WriteOurHooks(destDir, templateDir, skipped, out keptForeignPreCommit);
+                Directory.CreateDirectory(hooksDir);
+                WriteHookFromTemplate(Path.Combine(hooksDir, CheckHookFileName), template);
+                UpsertPreCommitSnippet(hooksDir);
             }
             catch (Exception ex)
             {
@@ -269,32 +260,15 @@ namespace NonsensicalKit.Core.Editor
                 return false;
             }
 
-            if (!NonsensicalGitCli.TryRun(projectRoot, "config core.hooksPath " + HooksDirectoryName, out _, out string error))
+            string dirLabel = DescribeHooksDir(projectRoot, hooksDir);
+            message = "已把本地包检测写入 " + dirLabel + "。";
+            if (!string.IsNullOrEmpty(hooksPath))
             {
-                message = "git config 失败: " + error;
-                return false;
+                message += " 未改动 core.hooksPath（当前为 " + hooksPath + "）。";
             }
-
-            message = "已配置 Git 钩子（core.hooksPath=.githooks）。";
-            if (copiedCount > 0)
+            else
             {
-                message += " 已从 .git/hooks 复制 " + copiedCount + " 个已有钩子。";
-            }
-
-            if (!string.IsNullOrEmpty(previousNote))
-            {
-                message += " " + previousNote;
-            }
-
-            if (skipped.Count > 0)
-            {
-                message += " 已跳过覆盖已有文件: " + string.Join("、", UniqueNames(skipped)) + "。";
-            }
-
-            if (keptForeignPreCommit)
-            {
-                message += " 现有 pre-commit 不是本工具入口，且 " + PreviousHookFileName +
-                           " 已存在，未覆盖。请在现有入口中调用 " + CheckHookFileName + "。";
+                message += " 未改动 core.hooksPath。";
             }
 
             Debug.Log(message);
@@ -310,268 +284,363 @@ namespace NonsensicalKit.Core.Editor
                 return false;
             }
 
-            if (status.HasConflictingHooksPath)
-            {
-                message = "core.hooksPath 当前为 " + status.HooksPath + "，不是本工具配置的 .githooks，未改动。";
-                return false;
-            }
-
             if (!status.CanUninstall)
             {
                 message = "未检测到本工具的本地包检测钩子。";
                 return false;
             }
 
-            int restored;
-            try
+            if (!TryGetActiveHooksDirectory(projectRoot, out string hooksDir, out _, out string gitError))
             {
-                restored = RestoreHooksToGitDir(projectRoot);
-            }
-            catch (Exception ex)
-            {
-                message = "恢复 .git/hooks 失败: " + ex.Message;
+                message = "无法解析 Git 钩子目录: " + gitError;
                 return false;
             }
 
-            if (status.HooksPathConfigured)
+            try
             {
-                if (!NonsensicalGitCli.TryRun(projectRoot, "config --local --unset core.hooksPath", out _, out string error)
-                    && !IsConfigKeyMissing(error)
-                    && Query(projectRoot).HooksPathConfigured)
+                RemovePreCommitSnippet(hooksDir);
+                TryDeleteFile(Path.Combine(hooksDir, CheckHookFileName));
+            }
+            catch (Exception ex)
+            {
+                message = "删除检测钩子失败: " + ex.Message;
+                return false;
+            }
+
+            message = "已从 " + DescribeHooksDir(projectRoot, hooksDir) + " 移除本地包检测。未改动 core.hooksPath。";
+            Debug.Log(message);
+            return true;
+        }
+
+        public static bool TryResetHooksPath(string projectRoot, out string message)
+        {
+            var status = Query(projectRoot);
+            if (!status.IsGitRepository)
+            {
+                message = "当前工程不是 Git 仓库，无法还原 hooksPath。";
+                return false;
+            }
+
+            if (!status.CanResetHooksPath)
+            {
+                message = "本仓库没有设置 core.hooksPath，已经使用默认 .git/hooks。";
+                return false;
+            }
+
+            string previous = status.LocalHooksPath;
+            if (!NonsensicalGitCli.TryRun(projectRoot, "config --local --unset core.hooksPath", out _, out string error)
+                && !IsConfigKeyMissing(error))
+            {
+                NonsensicalGitCli.TryRun(projectRoot, "config --local --get core.hooksPath", out string still, out _);
+                if (!string.IsNullOrEmpty(still))
                 {
                     message = "取消 core.hooksPath 失败: " + error;
                     return false;
                 }
             }
 
-            try
+            NonsensicalGitCli.TryRun(projectRoot, "config --get core.hooksPath", out string remaining, out _);
+            message = "已取消本仓库的 core.hooksPath（原为 " + previous + "）。Git 将使用 .git/hooks。";
+            if (!string.IsNullOrEmpty(remaining))
             {
-                RemoveOurHookFiles(projectRoot);
-            }
-            catch (Exception ex)
-            {
-                message = "已取消 hooksPath，但删除检测脚本失败: " + ex.Message;
-                return false;
-            }
-
-            message = "已移除本地包检测，Git 重新使用 .git/hooks。";
-            if (restored > 0)
-            {
-                message += " 已把 " + restored + " 个钩子补回 .git/hooks（已有文件未覆盖）。";
+                message += " 但仍有更高层配置生效：" + remaining + "。本工具只取消仓库 local 配置。";
             }
 
             Debug.Log(message);
             return true;
         }
 
-        public static string DescribeConflictingHooksPath(string hooksPath)
+        private static void UpsertPreCommitSnippet(string hooksDir)
         {
-            string tool = RecognizeHookFramework(hooksPath);
-            string toolText = string.IsNullOrEmpty(tool) ? string.Empty : "（" + tool + "）";
-            return
-                "Git 同时只会使用一个 core.hooksPath。当前为 " + hooksPath + toolText + "。\n\n" +
-                "一键配置会改成 .githooks，之后不再执行 " + hooksPath + " 里的钩子。\n" +
-                "本工具只会从 .git/hooks 复制已有钩子，不会从该目录复制。\n\n" +
-                "若正在用 Husky、lefthook 等框架，请取消，把包检测接到现有钩子里。";
+            string path = Path.Combine(hooksDir, HookFileName);
+            string snippet = BuildSnippet();
+            if (!File.Exists(path))
+            {
+                WriteHookText(path, "#!/bin/sh\n" + snippet + "\n");
+                return;
+            }
+
+            string existing = NormalizeNewlines(File.ReadAllText(path));
+            if (IsLegacyDispatcherContent(existing))
+            {
+                string text = "#!/bin/sh\n" + snippet + "\n";
+                if (File.Exists(Path.Combine(hooksDir, LegacyPreviousHookFileName)))
+                {
+                    text += BuildPreviousRunner() + "\n";
+                }
+
+                WriteHookText(path, text);
+                return;
+            }
+
+            WriteHookText(path, UpsertSnippet(existing, snippet));
         }
 
-        private static bool IsProjectHooksPath(string projectRoot, string hooksPath)
+        private static void RemovePreCommitSnippet(string hooksDir)
         {
+            string path = Path.Combine(hooksDir, HookFileName);
+            if (!File.Exists(path))
+            {
+                return;
+            }
+
+            string existing = NormalizeNewlines(File.ReadAllText(path));
+            if (IsLegacyDispatcherContent(existing))
+            {
+                if (File.Exists(Path.Combine(hooksDir, LegacyPreviousHookFileName)))
+                {
+                    WriteHookText(path, "#!/bin/sh\n" + BuildPreviousRunner() + "\n");
+                }
+                else
+                {
+                    TryDeleteFile(path);
+                }
+
+                return;
+            }
+
+            if (!HasSnippet(existing))
+            {
+                return;
+            }
+
+            string remaining = RemoveSnippet(existing);
+            if (IsEffectivelyEmptyHook(remaining))
+            {
+                TryDeleteFile(path);
+                return;
+            }
+
+            WriteHookText(path, remaining);
+        }
+
+        private static string UpsertSnippet(string existing, string snippet)
+        {
+            int begin = IndexOfMarkerLine(existing, BeginMarker);
+            int end = IndexOfMarkerLine(existing, EndMarker);
+            if (begin >= 0 && end >= begin)
+            {
+                int afterEnd = AfterLine(existing, end);
+                string replaced = existing.Substring(0, begin) + snippet;
+                if (!replaced.EndsWith("\n", StringComparison.Ordinal))
+                {
+                    replaced += "\n";
+                }
+
+                if (afterEnd < existing.Length)
+                {
+                    replaced += existing.Substring(afterEnd);
+                }
+
+                return replaced;
+            }
+
+            if (existing.StartsWith("#!", StringComparison.Ordinal))
+            {
+                int afterShebang = AfterLine(existing, 0);
+                string inserted = existing.Substring(0, afterShebang) + snippet + "\n";
+                if (afterShebang < existing.Length)
+                {
+                    inserted += existing.Substring(afterShebang);
+                }
+
+                return inserted;
+            }
+
+            return snippet + "\n" + existing;
+        }
+
+        private static string RemoveSnippet(string existing)
+        {
+            int begin = IndexOfMarkerLine(existing, BeginMarker);
+            int end = IndexOfMarkerLine(existing, EndMarker);
+            if (begin < 0 || end < begin)
+            {
+                return existing;
+            }
+
+            int afterEnd = AfterLine(existing, end);
+            string remaining = existing.Substring(0, begin);
+            if (afterEnd < existing.Length)
+            {
+                remaining += existing.Substring(afterEnd);
+            }
+
+            return remaining.Replace("\n\n\n", "\n\n");
+        }
+
+        private static string BuildSnippet()
+        {
+            return
+                BeginMarker + "\n" +
+                "# " + HookMarker + "\n" +
+                "# Emergency bypass: git commit --no-verify\n" +
+                "dir=$(dirname \"$0\")\n" +
+                "check=\"$dir/" + CheckHookFileName + "\"\n" +
+                "if [ -f \"$check\" ]\n" +
+                "then\n" +
+                "  if [ -x \"$check\" ]\n" +
+                "  then\n" +
+                "    \"$check\" || exit $?\n" +
+                "  else\n" +
+                "    sh \"$check\" || exit $?\n" +
+                "  fi\n" +
+                "fi\n" +
+                EndMarker;
+        }
+
+        private static string BuildPreviousRunner()
+        {
+            return
+                "dir=$(dirname \"$0\")\n" +
+                "previous=\"$dir/" + LegacyPreviousHookFileName + "\"\n" +
+                "if [ -f \"$previous\" ]\n" +
+                "then\n" +
+                "  if [ -x \"$previous\" ]\n" +
+                "  then\n" +
+                "    \"$previous\" \"$@\" || exit $?\n" +
+                "  else\n" +
+                "    sh \"$previous\" \"$@\" || exit $?\n" +
+                "  fi\n" +
+                "fi";
+        }
+
+        private static bool TryGetActiveHooksDirectory(
+            string projectRoot,
+            out string hooksDir,
+            out string hooksPath,
+            out string error)
+        {
+            hooksDir = null;
+            hooksPath = string.Empty;
+            NonsensicalGitCli.TryRun(projectRoot, "config --get core.hooksPath", out hooksPath, out _);
             if (string.IsNullOrEmpty(hooksPath))
+            {
+                hooksPath = string.Empty;
+            }
+
+            if (!NonsensicalGitCli.TryRun(projectRoot, "rev-parse --git-path hooks", out string path, out error)
+                || string.IsNullOrEmpty(path))
             {
                 return false;
             }
 
-            string normalized = hooksPath.Trim().TrimEnd('/', '\\');
-            if (string.Equals(normalized, HooksDirectoryName, StringComparison.OrdinalIgnoreCase))
+            string full = Path.IsPathRooted(path) ? path : Path.Combine(projectRoot, path);
+            try
+            {
+                hooksDir = Path.GetFullPath(full);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+
+            return true;
+        }
+
+        private static string TryReadNormalized(string path)
+        {
+            if (!File.Exists(path))
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                return NormalizeNewlines(File.ReadAllText(path));
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private static bool HasSnippet(string text)
+        {
+            return !string.IsNullOrEmpty(text)
+                   && IndexOfMarkerLine(text, BeginMarker) >= 0
+                   && IndexOfMarkerLine(text, EndMarker) >= 0;
+        }
+
+        private static bool IsLegacyDispatcherContent(string text)
+        {
+            return !string.IsNullOrEmpty(text)
+                   && text.IndexOf(HookMarker, StringComparison.Ordinal) >= 0
+                   && text.IndexOf(CheckHookFileName, StringComparison.Ordinal) >= 0
+                   && text.IndexOf("run_hook", StringComparison.Ordinal) >= 0
+                   && text.IndexOf(BeginMarker, StringComparison.Ordinal) < 0;
+        }
+
+        private static bool IsEffectivelyEmptyHook(string text)
+        {
+            if (string.IsNullOrEmpty(text))
             {
                 return true;
             }
 
-            string expected = Path.GetFullPath(Path.Combine(projectRoot, HooksDirectoryName));
-            try
+            foreach (string raw in text.Split('\n'))
             {
-                return string.Equals(Path.GetFullPath(normalized), expected, StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private static int CopyExistingGitHooks(
-            string projectRoot,
-            string destDir,
-            List<string> skipped,
-            out string previousNote)
-        {
-            previousNote = null;
-            if (!TryGetDefaultGitHooksDirectory(projectRoot, out string sourceDir))
-            {
-                return 0;
-            }
-
-            if (SameDirectory(sourceDir, destDir))
-            {
-                return 0;
-            }
-
-            int copied = 0;
-            foreach (string source in Directory.GetFiles(sourceDir))
-            {
-                string name = Path.GetFileName(source);
-                if (string.IsNullOrEmpty(name) || IsSampleHook(name))
+                string line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith("#!", StringComparison.Ordinal))
                 {
                     continue;
                 }
 
-                if (string.Equals(name, PreviousHookFileName, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(name, CheckHookFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (string.Equals(name, HookFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    bool skippedExisting;
-                    if (PreservePreviousPreCommit(source, destDir, out skippedExisting))
-                    {
-                        previousNote = "原 .git/hooks/pre-commit 已保存为 " + PreviousHookFileName + " 并串联执行。";
-                    }
-                    else if (skippedExisting)
-                    {
-                        skipped.Add(PreviousHookFileName);
-                    }
-
-                    continue;
-                }
-
-                string dest = Path.Combine(destDir, name);
-                if (File.Exists(dest))
-                {
-                    skipped.Add(name);
-                    continue;
-                }
-
-                File.Copy(source, dest);
-                TryMakeExecutable(dest);
-                copied++;
-            }
-
-            return copied;
-        }
-
-        private static void WriteOurHooks(
-            string destDir,
-            string templateDir,
-            List<string> skipped,
-            out bool keptForeignPreCommit)
-        {
-            keptForeignPreCommit = false;
-            string dest = Path.Combine(destDir, HookFileName);
-            string previous = Path.Combine(destDir, PreviousHookFileName);
-            string checkDest = Path.Combine(destDir, CheckHookFileName);
-
-            if (!File.Exists(dest))
-            {
-                WriteHookFromTemplate(dest, Path.Combine(templateDir, HookFileName));
-            }
-            else if (IsOurHook(dest))
-            {
-                skipped.Add(HookFileName);
-            }
-            else if (!File.Exists(previous))
-            {
-                File.Move(dest, previous);
-                TryMakeExecutable(previous);
-                WriteHookFromTemplate(dest, Path.Combine(templateDir, HookFileName));
-            }
-            else
-            {
-                keptForeignPreCommit = true;
-                skipped.Add(HookFileName);
-            }
-
-            if (!File.Exists(checkDest) || IsOurHook(checkDest))
-            {
-                WriteHookFromTemplate(checkDest, Path.Combine(templateDir, CheckHookFileName));
-            }
-            else
-            {
-                skipped.Add(CheckHookFileName);
-            }
-        }
-
-        private static void WriteHookFromTemplate(string dest, string templatePath)
-        {
-            string text = File.ReadAllText(templatePath).Replace("\r\n", "\n").Replace('\r', '\n');
-            if (!text.StartsWith("#!/bin/sh", StringComparison.Ordinal))
-            {
-                text = "#!/bin/sh\n" + text;
-            }
-
-            File.WriteAllText(dest, text, new UTF8Encoding(false));
-            TryMakeExecutable(dest);
-        }
-
-        private static bool PreservePreviousPreCommit(string source, string destDir, out bool skippedExisting)
-        {
-            skippedExisting = false;
-            if (IsOurHook(source))
-            {
                 return false;
             }
 
-            string previous = Path.Combine(destDir, PreviousHookFileName);
-            if (File.Exists(previous))
-            {
-                skippedExisting = true;
-                TryMakeExecutable(previous);
-                return false;
-            }
-
-            File.Copy(source, previous);
-            TryMakeExecutable(previous);
             return true;
         }
 
-        private static bool TryGetDefaultGitHooksDirectory(string projectRoot, out string hooksDir)
+        private static int IndexOfMarkerLine(string text, string marker)
         {
-            hooksDir = null;
-            if (!NonsensicalGitCli.TryRun(projectRoot, "rev-parse --git-common-dir", out string common, out _)
-                || string.IsNullOrEmpty(common))
+            int i = 0;
+            while (i < text.Length)
             {
-                return false;
+                int newline = text.IndexOf('\n', i);
+                int lineEnd = newline < 0 ? text.Length : newline;
+                string line = text.Substring(i, lineEnd - i).TrimEnd('\r');
+                if (string.Equals(line, marker, StringComparison.Ordinal))
+                {
+                    return i;
+                }
+
+                if (newline < 0)
+                {
+                    break;
+                }
+
+                i = newline + 1;
             }
 
-            string full = Path.IsPathRooted(common) ? common : Path.Combine(projectRoot, common);
-            try
-            {
-                full = Path.GetFullPath(full);
-            }
-            catch
-            {
-                return false;
-            }
-
-            hooksDir = Path.Combine(full, "hooks");
-            return Directory.Exists(hooksDir);
+            return -1;
         }
 
-        private static bool IsOurHook(string path)
+        private static int AfterLine(string text, int lineStart)
         {
-            if (!File.Exists(path))
-            {
-                return false;
-            }
+            int newline = text.IndexOf('\n', lineStart);
+            return newline < 0 ? text.Length : newline + 1;
+        }
 
+        private static string DescribeHooksDir(string projectRoot, string hooksDir)
+        {
             try
             {
-                return File.ReadAllText(path).IndexOf(HookMarker, StringComparison.Ordinal) >= 0;
+                string full = Path.GetFullPath(hooksDir);
+                string root = Path.GetFullPath(projectRoot)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                {
+                    string rel = full.Substring(root.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    return string.IsNullOrEmpty(rel) ? "." : rel.Replace('\\', '/');
+                }
+
+                return full.Replace('\\', '/');
             }
             catch
             {
-                return false;
+                return hooksDir;
             }
         }
 
@@ -600,117 +669,9 @@ namespace NonsensicalKit.Core.Editor
                        || error.IndexOf("could not unset", StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
-        private static int RestoreHooksToGitDir(string projectRoot)
-        {
-            string sourceDir = Path.Combine(projectRoot, HooksDirectoryName);
-            if (!Directory.Exists(sourceDir))
-            {
-                return 0;
-            }
-
-            string destDir;
-            if (!TryGetDefaultGitHooksDirectory(projectRoot, out destDir))
-            {
-                string gitDir = Path.Combine(projectRoot, ".git");
-                if (!Directory.Exists(gitDir))
-                {
-                    return 0;
-                }
-
-                destDir = Path.Combine(gitDir, "hooks");
-            }
-
-            if (SameDirectory(sourceDir, destDir))
-            {
-                return 0;
-            }
-
-            Directory.CreateDirectory(destDir);
-            int restored = 0;
-            foreach (string source in Directory.GetFiles(sourceDir))
-            {
-                string name = Path.GetFileName(source);
-                if (string.IsNullOrEmpty(name) || IsSampleHook(name))
-                {
-                    continue;
-                }
-
-                if (string.Equals(name, CheckHookFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                string destName = name;
-                if (string.Equals(name, PreviousHookFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    destName = HookFileName;
-                }
-                else if (string.Equals(name, HookFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (IsOurHook(source))
-                    {
-                        continue;
-                    }
-                }
-
-                string dest = Path.Combine(destDir, destName);
-                if (File.Exists(dest))
-                {
-                    continue;
-                }
-
-                File.Copy(source, dest);
-                TryMakeExecutable(dest);
-                restored++;
-            }
-
-            return restored;
-        }
-
-        private static void RemoveOurHookFiles(string projectRoot)
-        {
-            string destDir = Path.Combine(projectRoot, HooksDirectoryName);
-            TryDeleteFile(Path.Combine(destDir, CheckHookFileName));
-            string dispatcher = Path.Combine(destDir, HookFileName);
-            if (IsOurHook(dispatcher))
-            {
-                TryDeleteFile(dispatcher);
-            }
-        }
-
-        private static void TryDeleteFile(string path)
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-
-        private static bool IsSampleHook(string fileName)
-        {
-            return !string.IsNullOrEmpty(fileName)
-                   && fileName.EndsWith(".sample", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static bool SameDirectory(string left, string right)
-        {
-            try
-            {
-                return string.Equals(
-                    Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
         private static bool IsTemplateDirectory(string directory)
         {
             return Directory.Exists(directory)
-                   && File.Exists(Path.Combine(directory, HookFileName))
                    && File.Exists(Path.Combine(directory, CheckHookFileName));
         }
 
@@ -737,7 +698,37 @@ namespace NonsensicalKit.Core.Editor
                 return "simple-git-hooks";
             }
 
-            return "第三方钩子目录";
+            return null;
+        }
+
+        private static void WriteHookFromTemplate(string dest, string templatePath)
+        {
+            string text = NormalizeNewlines(File.ReadAllText(templatePath));
+            if (!text.StartsWith("#!/bin/sh", StringComparison.Ordinal))
+            {
+                text = "#!/bin/sh\n" + text;
+            }
+
+            WriteHookText(dest, text);
+        }
+
+        private static void WriteHookText(string dest, string text)
+        {
+            File.WriteAllText(dest, NormalizeNewlines(text), new UTF8Encoding(false));
+            TryMakeExecutable(dest);
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+
+        private static string NormalizeNewlines(string text)
+        {
+            return text == null ? string.Empty : text.Replace("\r\n", "\n").Replace('\r', '\n');
         }
 
         private static void TryMakeExecutable(string path)
@@ -788,20 +779,6 @@ namespace NonsensicalKit.Core.Editor
             {
                 return false;
             }
-        }
-
-        private static List<string> UniqueNames(List<string> names)
-        {
-            var unique = new List<string>();
-            foreach (string name in names)
-            {
-                if (!string.IsNullOrEmpty(name) && !unique.Contains(name))
-                {
-                    unique.Add(name);
-                }
-            }
-
-            return unique;
         }
     }
 }

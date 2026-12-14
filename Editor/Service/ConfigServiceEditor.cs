@@ -26,7 +26,7 @@ namespace NonsensicalKit.Core.Editor.Service.Config
 
                 if (configService != null)
                 {
-                    FileTool.EnsureDir(Path.Combine(Application.streamingAssetsPath, "Configs"));
+                    EnsureConfigOutputDir(configService);
                     configService.OnBeforePlay();
                 }
             }
@@ -38,9 +38,29 @@ namespace NonsensicalKit.Core.Editor.Service.Config
 
             if (configService != null)
             {
-                FileTool.EnsureDir(Path.Combine(Application.streamingAssetsPath, "Configs"));
+                EnsureConfigOutputDir(configService);
                 configService.OnBeforeBuild();
             }
+        }
+
+        private static void EnsureConfigOutputDir(ConfigService configService)
+        {
+            var so = new SerializedObject(configService);
+            bool jsonMode = so.FindProperty("m_jsonMode").boolValue;
+            bool singleJsonMode = so.FindProperty("m_singleJsonMode").boolValue;
+
+            if (!jsonMode)
+            {
+                return;
+            }
+
+            if (singleJsonMode)
+            {
+                FileTool.EnsureDir(Application.streamingAssetsPath);
+                return;
+            }
+
+            FileTool.EnsureDir(Path.Combine(Application.streamingAssetsPath, "Configs"));
         }
     }
 }

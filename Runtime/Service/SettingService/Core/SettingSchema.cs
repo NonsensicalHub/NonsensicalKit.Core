@@ -108,7 +108,7 @@ namespace NonsensicalKit.Setting
     [Serializable]
     public class SettingPanelConfig
     {
-        public UnityEngine.KeyCode ToggleKey = UnityEngine.KeyCode.F1;
+        public UnityEngine.KeyCode ToggleKey = UnityEngine.KeyCode.Escape;
         public float WindowX = 80f;
         public float WindowY = 60f;
         public float WindowWidth = 920f;

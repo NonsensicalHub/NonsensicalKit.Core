@@ -55,10 +55,6 @@ namespace NonsensicalKit.Tools.GUITool
 
         private void Awake()
         {
-#if !(UNITY_EDITOR || DEVELOPMENT_BUILD)
-            enabled = false;
-            return;
-#endif
             _visible = false;
             _windowRect.width = Mathf.Min(Screen.width - WindowMargin, MaxWindowWidth);
             _windowRect.height = Mathf.Min(Screen.height - WindowMargin, MaxWindowHeight);

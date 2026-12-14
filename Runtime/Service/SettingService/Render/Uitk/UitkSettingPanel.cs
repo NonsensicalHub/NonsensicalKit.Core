@@ -28,6 +28,10 @@ namespace NonsensicalKit.Setting
         private Button _restartButton;
         private TextField _searchField;
         private Toggle _advancedToggle;
+        private Toggle _developerToggle;
+        private bool _secretUnlocked;
+        private int _titleClicks;
+        private float _lastTitleClickTime;
         private VisualElement _banner;
         private VisualElement _confirmOverlay;
         private Label _confirmMessage;
@@ -90,10 +94,13 @@ namespace NonsensicalKit.Setting
             if (_root != null)
             {
                 _root.style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
+                _root.pickingMode = visible ? PickingMode.Position : PickingMode.Ignore;
             }
 
             if (visible)
             {
+                UnityEngine.Cursor.lockState = CursorLockMode.None;
+                UnityEngine.Cursor.visible = true;
                 ForceFullScreenLayout();
             }
 
@@ -128,6 +135,19 @@ namespace NonsensicalKit.Setting
                 {
                     ApplyPanelSettingsWithTheme(_document);
                 }
+            }
+        }
+
+        private void OnGUI()
+        {
+            if (_manager == null || _manager.PanelConfig == null)
+            {
+                return;
+            }
+
+            if (SettingInput.GetGuiKeyDown(_manager.PanelConfig.ToggleKey))
+            {
+                ToggleVisible();
             }
         }
 
@@ -321,19 +341,58 @@ namespace NonsensicalKit.Setting
             window.name = "nk-setting-window";
             ApplyWindowStyle(window);
 
-            // 标题栏：标题 + 高级开关 + 关闭（单行，省垂直空间）
+            // 标题栏：标题 + 开发者模式 + 高级开关 + 关闭面板（单行，省垂直空间）
             VisualElement titleBar = Row();
             titleBar.style.flexShrink = 0;
             titleBar.style.marginBottom = 8;
             titleBar.style.minHeight = 44;
             titleBar.style.alignItems = Align.Center;
-            Label title = new Label("设置");
+            Button title = new Button();
+            title.name = "nk-setting-title";
+            title.text = "设置";
             title.style.fontSize = FontTitle;
             title.style.unityFontStyleAndWeight = FontStyle.Bold;
             title.style.color = PrimaryText;
-            title.style.flexGrow = 1;
-            title.style.overflow = Overflow.Visible;
+            title.style.backgroundColor = Color.clear;
+            title.style.borderTopWidth = 0;
+            title.style.borderBottomWidth = 0;
+            title.style.borderLeftWidth = 0;
+            title.style.borderRightWidth = 0;
+            title.style.paddingLeft = 0;
+            title.style.paddingRight = 12;
+            title.style.marginLeft = 0;
+            title.style.marginRight = 0;
+            title.style.height = ControlHeight;
+            title.style.flexGrow = 0;
+            title.style.flexShrink = 0;
             title.style.unityTextAlign = TextAnchor.MiddleLeft;
+            title.clicked += RegisterTitleClick;
+            VisualElement titleDragPad = new VisualElement();
+            titleDragPad.name = "nk-setting-title-drag";
+            titleDragPad.style.flexGrow = 1;
+            titleDragPad.style.height = ControlHeight;
+            _developerToggle = new Toggle("开发者模式");
+            _developerToggle.name = "nk-setting-developer-toggle";
+            _developerToggle.style.marginRight = 8;
+            _developerToggle.style.fontSize = FontBody;
+            _developerToggle.style.height = ControlHeight;
+            _developerToggle.style.flexShrink = 0;
+            StyleToggleLight(_developerToggle);
+            StyleAdvancedToggle(_developerToggle);
+            if (_manager != null)
+            {
+                _developerToggle.SetValueWithoutNotify(_manager.DeveloperMode);
+            }
+
+            _developerToggle.RegisterValueChangedCallback(evt =>
+            {
+                if (_manager == null)
+                {
+                    return;
+                }
+
+                _manager.SetDeveloperMode(evt.newValue);
+            });
             _advancedToggle = new Toggle("高级设置");
             _advancedToggle.name = "nk-setting-advanced-toggle";
             _advancedToggle.style.marginRight = 8;
@@ -361,7 +420,7 @@ namespace NonsensicalKit.Setting
                     RebuildContent();
                 }
             });
-            Button close = MakeButton("关闭", false);
+            Button close = MakeButton("关闭面板", false);
             close.style.flexShrink = 0;
             close.clicked += delegate
             {
@@ -373,8 +432,11 @@ namespace NonsensicalKit.Setting
                 SetVisible(false);
             };
             titleBar.Add(title);
+            titleBar.Add(titleDragPad);
+            titleBar.Add(_developerToggle);
             titleBar.Add(_advancedToggle);
             titleBar.Add(close);
+            ApplySecretToggleVisibility();
             BindWindowDrag(titleBar, window, dim);
             window.Add(titleBar);
 
@@ -493,6 +555,23 @@ namespace NonsensicalKit.Setting
             _statusLabel.style.color = PrimaryText;
             _statusLabel.style.flexGrow = 1;
             _statusLabel.style.minWidth = 160;
+            Button quit = MakeButton("退出程序", false);
+            StyleDangerButton(quit);
+            quit.style.flexShrink = 0;
+            quit.style.marginRight = 16;
+            quit.style.minWidth = 96;
+            quit.style.display = SettingManager.CanQuit ? DisplayStyle.Flex : DisplayStyle.None;
+            quit.clicked += delegate
+            {
+                ShowConfirm("是否退出程序？", delegate
+                {
+                    if (_manager != null)
+                    {
+                        _manager.Quit();
+                    }
+                });
+            };
+            footer.Add(quit);
             footer.Add(_statusLabel);
             footer.Add(MakeFooterButton("恢复默认", false, delegate { _manager.ResetToDefaults(); RebuildContent(); RefreshStatus(); }));
             _restartButton = MakeFooterButton("立即重启", true, delegate
@@ -582,6 +661,13 @@ namespace NonsensicalKit.Setting
                 _advancedToggle.SetValueWithoutNotify(_manager.ShowAdvanced);
             }
 
+            if (_developerToggle != null)
+            {
+                _developerToggle.SetValueWithoutNotify(_manager.DeveloperMode);
+            }
+
+            ApplySecretToggleVisibility();
+
             if (_banner != null)
             {
                 _banner.style.display = (_showRestartBanner || _manager.HasPendingRestart)
@@ -595,12 +681,54 @@ namespace NonsensicalKit.Setting
             RefreshStatus();
         }
 
+        private void RegisterTitleClick()
+        {
+            if (_secretUnlocked)
+            {
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            if (now - _lastTitleClickTime > 1.5f)
+            {
+                _titleClicks = 0;
+            }
+
+            _lastTitleClickTime = now;
+            _titleClicks++;
+            if (_titleClicks < 5)
+            {
+                return;
+            }
+
+            _secretUnlocked = true;
+            _titleClicks = 0;
+            ApplySecretToggleVisibility();
+            RebuildCategoryBar();
+            RebuildNav();
+            RebuildContent();
+        }
+
+        private void ApplySecretToggleVisibility()
+        {
+            DisplayStyle display = _secretUnlocked ? DisplayStyle.Flex : DisplayStyle.None;
+            if (_developerToggle != null)
+            {
+                _developerToggle.style.display = display;
+            }
+
+            if (_advancedToggle != null)
+            {
+                _advancedToggle.style.display = display;
+            }
+        }
+
         private void RebuildCategoryBar()
         {
             _categoryBar.Clear();
             AddCategoryButton("系统设置", SettingTabKind.System);
             AddCategoryButton("项目设置", SettingTabKind.Project);
-            if (_manager != null && _manager.ShowAdvanced)
+            if (_secretUnlocked && _manager != null && _manager.ShowAdvanced)
             {
                 AddCategoryButton("高级", SettingTabKind.Advanced);
             }
@@ -1175,7 +1303,6 @@ namespace NonsensicalKit.Setting
                 label.style.marginLeft = 4;
                 label.style.paddingLeft = 0;
                 label.style.marginRight = 0;
-                label.text = "高级设置";
             }
         }
 
@@ -1318,6 +1445,13 @@ namespace NonsensicalKit.Setting
                 _categoryInitialized = true;
             }
 
+            if (!_secretUnlocked && _category == SettingTabKind.Advanced)
+            {
+                _category = CategoryHasTabs(SettingTabKind.System)
+                    ? SettingTabKind.System
+                    : SettingTabKind.Project;
+            }
+
             if (!CategoryHasTabs(_category))
             {
                 if (CategoryHasTabs(SettingTabKind.System))
@@ -1416,6 +1550,18 @@ namespace NonsensicalKit.Setting
             }
 
             return btn;
+        }
+
+        private static void StyleDangerButton(Button btn)
+        {
+            if (btn == null)
+            {
+                return;
+            }
+
+            btn.style.backgroundColor = new Color(0.78f, 0.22f, 0.20f);
+            btn.style.color = Color.white;
+            btn.style.unityFontStyleAndWeight = FontStyle.Bold;
         }
 
         /// <summary>

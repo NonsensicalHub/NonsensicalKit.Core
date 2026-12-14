@@ -10,7 +10,7 @@ namespace NonsensicalKit.Setting
         [TextArea(12, 40)] [SerializeField] private string m_settingJson =
             "{\n  \"version\": 2,\n  \"system\": { \"enabled\": true, \"advanced\": true },\n  \"tabs\": []\n}";
 
-        [SerializeField] private KeyCode m_toggleKey = KeyCode.F1;
+        [SerializeField] private KeyCode m_toggleKey = KeyCode.Escape;
         [SerializeField] private bool m_dontDestroyOnLoad = true;
         [SerializeField] private bool m_showAdvancedByDefault;
 

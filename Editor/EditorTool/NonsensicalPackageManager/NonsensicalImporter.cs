@@ -25,9 +25,10 @@ namespace NonsensicalKit.Core.Editor
             "可一键安装 Git 钩子；列出 Core / UGUI / WebGL / DigitalTwin / Simulation 五个包，把本地包改回 GitCode 或 GitHub（版本留空即为最新）。\n" +
             "改文件时备份到 Library/NonsensicalPackageManager/backup/（不进 Git）。「恢复本地包记录」仅在有备份时可用。\n" +
             "钩子检查工程里的 Packages/manifest.json 与 packages-lock.json（以及它们的暂存副本）。项目包文件仍是本地包时，任意提交都会被拦截。\n" +
-            "一键配置会把 .git/hooks 里正在用的钩子（不含 *.sample）复制到 .githooks；包检测脚本是 nonsensicalkit-block-local-packages，由 Git 规定的 pre-commit 入口调用。\n" +
-            "「移除本地包检测」会取消 core.hooksPath，把拷来的钩子补回 .git/hooks（已有文件不覆盖），并删除本工具写入的检测脚本。\n" +
-            "若 core.hooksPath 已是 .husky 等，会提示不要覆盖，以免 Husky / lefthook 失效（本工具不会从那些目录复制钩子）。\n" +
+            "一键配置把检测脚本写入 Git 当前使用的钩子目录（默认 .git/hooks；若已设 core.hooksPath 则写入该目录），并在已有 pre-commit 开头插入带标记的调用，不修改 core.hooksPath。\n" +
+            "「移除本地包检测」只删掉这段插入和检测脚本，其它钩子原样保留。\n" +
+            "「还原 hooksPath」取消本仓库的 core.hooksPath，Git 改回默认 .git/hooks；原先自定义目录里的钩子不再执行。\n" +
+            "钩子不会随仓库自动生效，同事克隆后需各自配置一次。紧急绕过：git commit --no-verify。\n" +
             "本窗口在 Core 包里：把 Core 改回 Git 并勾选刷新会卸载当前 Core，窗口可能关掉。只改文件、不刷新则仍用已加载的本地 Core。";
 
         private static GUIContent _helpContent;
@@ -347,7 +348,7 @@ namespace NonsensicalKit.Core.Editor
                 {
                     hookType = MessageType.Warning;
                 }
-                else if (_hookStatus.HooksPathConfigured && _hookStatus.HookFilePresent)
+                else if (_hookStatus.IsInstalled)
                 {
                     hookType = MessageType.Info;
                 }
@@ -377,6 +378,15 @@ namespace NonsensicalKit.Core.Editor
 
             EditorGUI.EndDisabledGroup();
             EditorGUILayout.EndHorizontal();
+
+            bool canResetHooksPath = _hookStatus != null && _hookStatus.CanResetHooksPath;
+            EditorGUI.BeginDisabledGroup(NonsensicalPackageImportSession.IsRunning || !canResetHooksPath);
+            if (GUILayout.Button("还原 hooksPath", GUILayout.Height(26)))
+            {
+                ResetHooksPath();
+            }
+
+            EditorGUI.EndDisabledGroup();
             EditorGUILayout.EndVertical();
         }
 
@@ -672,22 +682,7 @@ namespace NonsensicalKit.Core.Editor
 
         private void InstallHook()
         {
-            var status = NonsensicalKitGitHookInstaller.Query(ProjectRoot);
-            bool overwrite = false;
-            if (status.HasConflictingHooksPath)
-            {
-                overwrite = EditorUtility.DisplayDialog(
-                    "覆盖 hooksPath",
-                    NonsensicalKitGitHookInstaller.DescribeConflictingHooksPath(status.HooksPath),
-                    "覆盖并配置",
-                    "取消");
-                if (!overwrite)
-                {
-                    return;
-                }
-            }
-
-            if (NonsensicalKitGitHookInstaller.TryInstall(ProjectRoot, overwrite, out string message))
+            if (NonsensicalKitGitHookInstaller.TryInstall(ProjectRoot, out string message))
             {
                 EditorUtility.DisplayDialog("Git Hook", message, "OK");
             }
@@ -703,8 +698,7 @@ namespace NonsensicalKit.Core.Editor
         {
             if (!EditorUtility.DisplayDialog(
                     "移除本地包检测",
-                    "将取消 core.hooksPath=.githooks，Git 重新使用 .git/hooks。\n\n" +
-                    "会把 .githooks 里拷来的钩子补回 .git/hooks（已有文件不覆盖），并删除本工具写入的检测脚本。",
+                    "将从 Git 当前使用的钩子目录去掉本工具插入的检测，其它钩子和 core.hooksPath 都不会改。",
                     "移除",
                     "取消"))
             {
@@ -718,6 +712,37 @@ namespace NonsensicalKit.Core.Editor
             else
             {
                 EditorUtility.DisplayDialog("移除失败", message, "OK");
+            }
+
+            RefreshDetectState(false);
+        }
+
+        private void ResetHooksPath()
+        {
+            string current = _hookStatus != null ? _hookStatus.LocalHooksPath : string.Empty;
+            if (string.IsNullOrEmpty(current) && _hookStatus != null)
+            {
+                current = _hookStatus.HooksPath;
+            }
+
+            if (!EditorUtility.DisplayDialog(
+                    "还原 hooksPath",
+                    "将取消本仓库的 core.hooksPath" +
+                    (string.IsNullOrEmpty(current) ? "。" : "（当前为 " + current + "）。") +
+                    "\n\nGit 会改回默认 .git/hooks，原先目录里的钩子不再执行。若还要拦本地包，还原后再点「一键配置 Git Hook」。",
+                    "还原",
+                    "取消"))
+            {
+                return;
+            }
+
+            if (NonsensicalKitGitHookInstaller.TryResetHooksPath(ProjectRoot, out string message))
+            {
+                EditorUtility.DisplayDialog("已还原", message, "OK");
+            }
+            else
+            {
+                EditorUtility.DisplayDialog("还原失败", message, "OK");
             }
 
             RefreshDetectState(false);

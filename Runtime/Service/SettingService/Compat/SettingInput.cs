@@ -1,5 +1,5 @@
 using UnityEngine;
-#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
 
@@ -7,37 +7,93 @@ namespace NonsensicalKit.Setting
 {
     /// <summary>
     /// 兼容新旧输入系统的按键检测。
+    /// Esc 在光标锁定时会被引擎用来解锁，旧 Input.GetKeyDown 收不到，需额外判断。
     /// </summary>
     public static class SettingInput
     {
+        private static int _consumedFrame = -1;
+        private static CursorLockMode _prevLock;
+
         public static bool GetKeyDown(KeyCode key)
         {
-#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+            int frame = Time.frameCount;
+            if (frame == _consumedFrame)
+            {
+                return false;
+            }
+
+            bool unlocked = _prevLock == CursorLockMode.Locked &&
+                            Cursor.lockState != CursorLockMode.Locked;
+            _prevLock = Cursor.lockState;
+
+            bool pressed = ReadKeyDown(key);
+            if (!pressed && key == KeyCode.Escape && unlocked)
+            {
+                pressed = true;
+            }
+
+            if (pressed)
+            {
+                _consumedFrame = frame;
+            }
+
+            return pressed;
+        }
+
+        private static bool ReadKeyDown(KeyCode key)
+        {
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
             Keyboard kb = Keyboard.current;
-            if (kb == null)
+            if (kb != null)
+            {
+                Key mapped;
+                if (TryMap(key, out mapped) && kb[mapped].wasPressedThisFrame)
+                {
+                    return true;
+                }
+            }
+#endif
+#if ENABLE_LEGACY_INPUT_MANAGER
+            try
+            {
+                return Input.GetKeyDown(key);
+            }
+            catch
             {
                 return false;
             }
-
-            Key mapped;
-            if (!TryMap(key, out mapped))
-            {
-                return false;
-            }
-
-            return kb[mapped].wasPressedThisFrame;
-#elif ENABLE_LEGACY_INPUT_MANAGER
-            return Input.GetKeyDown(key);
 #else
             return false;
 #endif
         }
 
-#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM && !ENABLE_LEGACY_INPUT_MANAGER
+        public static bool GetGuiKeyDown(KeyCode key)
+        {
+            Event current = Event.current;
+            if (current == null || current.type != EventType.KeyDown)
+            {
+                return false;
+            }
+
+            if (current.keyCode != key)
+            {
+                return false;
+            }
+
+            if (Time.frameCount == _consumedFrame)
+            {
+                return false;
+            }
+
+            _consumedFrame = Time.frameCount;
+            current.Use();
+            return true;
+        }
+
+#if ENABLE_INPUT_SYSTEM && NSK_INPUT_SYSTEM
         private static bool TryMap(KeyCode key, out Key mapped)
         {
             mapped = Key.None;
-            // 常用功能键映射
             switch (key)
             {
                 case KeyCode.F1: mapped = Key.F1; return true;

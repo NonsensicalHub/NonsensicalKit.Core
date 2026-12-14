@@ -265,9 +265,6 @@ namespace NonsensicalKit.Core.Editor.Tests
             Assert.IsTrue(
                 File.Exists(Path.Combine(templateDir, NonsensicalKitGitHookInstaller.CheckHookFileName)),
                 "找不到 HookTemplate/" + NonsensicalKitGitHookInstaller.CheckHookFileName);
-            Assert.IsTrue(
-                File.Exists(Path.Combine(templateDir, NonsensicalKitGitHookInstaller.HookFileName)),
-                "找不到 HookTemplate/pre-commit");
 
             string root = CreateTempProject(SampleManifest, SampleLock);
             try
@@ -275,7 +272,10 @@ namespace NonsensicalKit.Core.Editor.Tests
                 Assert.IsTrue(TryRunGit(root, "init", out _, out string error), error);
                 Assert.IsTrue(TryRunGit(root, "config user.email test@example.com", out _, out error), error);
                 Assert.IsTrue(TryRunGit(root, "config user.name tester", out _, out error), error);
-                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryInstall(root, true, out string message), message);
+                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryInstall(root, out string message), message);
+                Assert.IsFalse(File.Exists(Path.Combine(root, ".githooks", NonsensicalKitGitHookInstaller.HookFileName)));
+                TryRunGit(root, "config --local --get core.hooksPath", out string hooksPath, out _);
+                Assert.IsTrue(string.IsNullOrEmpty(hooksPath));
 
                 File.WriteAllText(Path.Combine(root, "readme.txt"), "ok");
                 Assert.IsTrue(TryRunGit(root, "add readme.txt", out _, out error), error);
@@ -302,7 +302,7 @@ namespace NonsensicalKit.Core.Editor.Tests
         }
 
         [Test]
-        public void Install_CopiesExistingGitHooks_SkipsSamples_AndChainsPreviousPreCommit()
+        public void Install_PrependsSnippet_KeepsExistingPreCommit()
         {
             if (!TryRunGit(null, "version", out _, out _))
             {
@@ -318,40 +318,34 @@ namespace NonsensicalKit.Core.Editor.Tests
 
                 string gitHooks = Path.Combine(root, ".git", "hooks");
                 Directory.CreateDirectory(gitHooks);
-                File.WriteAllText(Path.Combine(gitHooks, "pre-push"), "#!/bin/sh\n# existing-hook\nexit 0\n");
-                File.WriteAllText(Path.Combine(gitHooks, "post-commit"), "#!/bin/sh\nexit 0\n");
-                File.WriteAllText(Path.Combine(gitHooks, "pre-commit.sample"), "#!/bin/sh\necho sample\n");
+                const string existingPush = "#!/bin/sh\n# existing-hook\nexit 0\n";
+                File.WriteAllText(Path.Combine(gitHooks, "pre-push"), existingPush);
                 File.WriteAllText(
                     Path.Combine(gitHooks, "pre-commit"),
                     "#!/bin/sh\necho previous-hook-ran > previous-hook.flag\nexit 0\n");
 
-                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryInstall(root, true, out string message), message);
-                StringAssert.Contains("复制", message);
+                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryInstall(root, out string message), message);
+                StringAssert.Contains(".git/hooks", message.Replace('\\', '/'));
+                Assert.IsFalse(TryRunGit(root, "config --local --get core.hooksPath", out string hooksPath, out _));
+                Assert.IsTrue(string.IsNullOrEmpty(hooksPath));
 
-                string destDir = Path.Combine(root, NonsensicalKitGitHookInstaller.HooksDirectoryName);
-                Assert.IsTrue(File.Exists(Path.Combine(destDir, "pre-push")));
-                Assert.IsTrue(File.Exists(Path.Combine(destDir, "post-commit")));
-                Assert.IsFalse(File.Exists(Path.Combine(destDir, "pre-commit.sample")));
-                Assert.IsTrue(File.Exists(Path.Combine(destDir, NonsensicalKitGitHookInstaller.PreviousHookFileName)));
-                Assert.IsTrue(File.Exists(Path.Combine(destDir, NonsensicalKitGitHookInstaller.CheckHookFileName)));
-                StringAssert.Contains(
-                    NonsensicalKitGitHookInstaller.CheckHookFileName,
-                    File.ReadAllText(Path.Combine(destDir, NonsensicalKitGitHookInstaller.HookFileName)));
-                StringAssert.Contains(
-                    "NonsensicalKit Package Manager",
-                    File.ReadAllText(Path.Combine(destDir, NonsensicalKitGitHookInstaller.CheckHookFileName)));
+                string preCommit = File.ReadAllText(Path.Combine(gitHooks, NonsensicalKitGitHookInstaller.HookFileName));
+                StringAssert.Contains(NonsensicalKitGitHookInstaller.BeginMarker, preCommit);
+                StringAssert.Contains("previous-hook.flag", preCommit);
+                Assert.AreEqual(existingPush, File.ReadAllText(Path.Combine(gitHooks, "pre-push")));
+                Assert.IsTrue(File.Exists(Path.Combine(gitHooks, NonsensicalKitGitHookInstaller.CheckHookFileName)));
+                Assert.IsFalse(Directory.Exists(Path.Combine(root, ".githooks")));
 
-                File.WriteAllText(Path.Combine(destDir, "pre-push"), "already-customized");
-                File.AppendAllText(Path.Combine(destDir, NonsensicalKitGitHookInstaller.HookFileName), "\n# keep-dispatcher\n");
-                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryInstall(root, true, out message), message);
-                Assert.AreEqual("already-customized", File.ReadAllText(Path.Combine(destDir, "pre-push")));
-                StringAssert.Contains("keep-dispatcher", File.ReadAllText(Path.Combine(destDir, NonsensicalKitGitHookInstaller.HookFileName)));
-                StringAssert.Contains("跳过覆盖", message);
+                File.AppendAllText(Path.Combine(gitHooks, NonsensicalKitGitHookInstaller.HookFileName), "\n# keep-user-tail\n");
+                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryInstall(root, out message), message);
+                string again = File.ReadAllText(Path.Combine(gitHooks, NonsensicalKitGitHookInstaller.HookFileName));
+                StringAssert.Contains("keep-user-tail", again);
+                Assert.AreEqual(1, CountOccurrences(again, NonsensicalKitGitHookInstaller.BeginMarker));
 
                 File.WriteAllText(Path.Combine(root, "readme.txt"), "ok");
                 Assert.IsTrue(TryRunGit(root, "add readme.txt", out _, out error), error);
                 Assert.IsTrue(TryRunGit(root, "commit -m first", out _, out error), error);
-                Assert.IsTrue(File.Exists(Path.Combine(root, "previous-hook.flag")), "原来的 pre-commit 应被串联执行。");
+                Assert.IsTrue(File.Exists(Path.Combine(root, "previous-hook.flag")), "原来的 pre-commit 应继续执行。");
 
                 File.WriteAllText(Path.Combine(root, "Packages", "manifest.json"), SampleManifest, new UTF8Encoding(false));
                 File.WriteAllText(Path.Combine(root, "Packages", "packages-lock.json"), SampleLock, new UTF8Encoding(false));
@@ -369,53 +363,7 @@ namespace NonsensicalKit.Core.Editor.Tests
         }
 
         [Test]
-        public void Install_SkipsOverwrite_WhenPreviousAndForeignPreCommitAlreadyPresent()
-        {
-            if (!TryRunGit(null, "version", out _, out _))
-            {
-                Assert.Ignore("本机没有 git，跳过钩子集成测试。");
-            }
-
-            string root = CreateTempProject(SampleManifest, SampleLock);
-            try
-            {
-                Assert.IsTrue(TryRunGit(root, "init", out _, out string error), error);
-                Assert.IsTrue(TryRunGit(root, "config user.email test@example.com", out _, out error), error);
-                Assert.IsTrue(TryRunGit(root, "config user.name tester", out _, out error), error);
-
-                string gitHooks = Path.Combine(root, ".git", "hooks");
-                Directory.CreateDirectory(gitHooks);
-                File.WriteAllText(Path.Combine(gitHooks, "pre-commit"), "#!/bin/sh\necho from-git-hooks\nexit 0\n");
-                File.WriteAllText(Path.Combine(gitHooks, "pre-push"), "#!/bin/sh\necho from-git-hooks-push\nexit 0\n");
-
-                string destDir = Path.Combine(root, NonsensicalKitGitHookInstaller.HooksDirectoryName);
-                Directory.CreateDirectory(destDir);
-                const string foreignEntry = "#!/bin/sh\necho someone-elses-entry\nexit 0\n";
-                const string pulledPrevious = "#!/bin/sh\necho pulled-previous\nexit 0\n";
-                const string pulledPush = "pulled-pre-push";
-                File.WriteAllText(Path.Combine(destDir, NonsensicalKitGitHookInstaller.HookFileName), foreignEntry);
-                File.WriteAllText(Path.Combine(destDir, NonsensicalKitGitHookInstaller.PreviousHookFileName), pulledPrevious);
-                File.WriteAllText(Path.Combine(destDir, "pre-push"), pulledPush);
-
-                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryInstall(root, true, out string message), message);
-                StringAssert.Contains("跳过覆盖", message);
-                Assert.AreEqual(foreignEntry, File.ReadAllText(Path.Combine(destDir, NonsensicalKitGitHookInstaller.HookFileName)));
-                Assert.AreEqual(pulledPrevious, File.ReadAllText(Path.Combine(destDir, NonsensicalKitGitHookInstaller.PreviousHookFileName)));
-                Assert.AreEqual(pulledPush, File.ReadAllText(Path.Combine(destDir, "pre-push")));
-                Assert.IsTrue(File.Exists(Path.Combine(destDir, NonsensicalKitGitHookInstaller.CheckHookFileName)));
-
-                var status = NonsensicalKitGitHookInstaller.Query(root);
-                Assert.IsFalse(status.HookFilePresent);
-                StringAssert.Contains("不会覆盖", status.Summary);
-            }
-            finally
-            {
-                TryDeleteDirectory(root);
-            }
-        }
-
-        [Test]
-        public void Uninstall_RestoresGitHooksDir_AndStopsBlockingLocalCommit()
+        public void Uninstall_RemovesSnippet_KeepsUserHook_AndStopsBlockingLocalCommit()
         {
             if (!TryRunGit(null, "version", out _, out _))
             {
@@ -432,17 +380,19 @@ namespace NonsensicalKit.Core.Editor.Tests
                 string gitHooks = Path.Combine(root, ".git", "hooks");
                 Directory.CreateDirectory(gitHooks);
                 File.WriteAllText(Path.Combine(gitHooks, "pre-push"), "#!/bin/sh\n# original-pre-push\nexit 0\n");
-                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryInstall(root, true, out string message), message);
+                File.WriteAllText(Path.Combine(gitHooks, "pre-commit"), "#!/bin/sh\n# user-pre-commit\nexit 0\n");
+                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryInstall(root, out string message), message);
                 Assert.IsTrue(NonsensicalKitGitHookInstaller.Query(root).CanUninstall);
 
-                File.Delete(Path.Combine(gitHooks, "pre-push"));
                 Assert.IsTrue(NonsensicalKitGitHookInstaller.TryUninstall(root, out message), message);
 
                 var status = NonsensicalKitGitHookInstaller.Query(root);
-                Assert.IsFalse(status.HooksPathConfigured);
+                Assert.IsFalse(status.IsInstalled);
                 Assert.IsFalse(status.CanUninstall);
-                Assert.IsFalse(File.Exists(Path.Combine(root, ".githooks", NonsensicalKitGitHookInstaller.CheckHookFileName)));
-                Assert.IsTrue(File.Exists(Path.Combine(gitHooks, "pre-push")));
+                Assert.IsFalse(File.Exists(Path.Combine(gitHooks, NonsensicalKitGitHookInstaller.CheckHookFileName)));
+                string preCommit = File.ReadAllText(Path.Combine(gitHooks, "pre-commit"));
+                StringAssert.Contains("user-pre-commit", preCommit);
+                StringAssert.DoesNotContain(NonsensicalKitGitHookInstaller.BeginMarker, preCommit);
                 StringAssert.Contains("original-pre-push", File.ReadAllText(Path.Combine(gitHooks, "pre-push")));
 
                 File.WriteAllText(Path.Combine(root, "readme.txt"), "ok");
@@ -457,18 +407,6 @@ namespace NonsensicalKit.Core.Editor.Tests
             {
                 TryDeleteDirectory(root);
             }
-        }
-
-        [Test]
-        public void DescribeConflictingHooksPath_MentionsHuskyAndLefthook()
-        {
-            string husky = NonsensicalKitGitHookInstaller.DescribeConflictingHooksPath(".husky");
-            StringAssert.Contains("Husky", husky);
-            StringAssert.Contains(".git/hooks", husky);
-            Assert.IsFalse(husky.Contains("git lfs install"));
-
-            string lefthook = NonsensicalKitGitHookInstaller.DescribeConflictingHooksPath(".lefthook");
-            StringAssert.Contains("lefthook", lefthook);
         }
 
         [Test]
@@ -488,22 +426,52 @@ namespace NonsensicalKit.Core.Editor.Tests
         }
 
         [Test]
-        public void Query_ConflictingHooksPath_WarnsAboutHusky()
+        public void Install_IntoExistingHooksPath_DoesNotChangeConfig()
         {
             if (!TryRunGit(null, "version", out _, out _))
             {
                 Assert.Ignore("本机没有 git，跳过钩子集成测试。");
             }
 
-            string root = CreateTempProject(SampleManifest, SampleLock);
+            string root = CreateTempProject(SampleGitManifest, SampleGitLock);
             try
             {
                 Assert.IsTrue(TryRunGit(root, "init", out _, out string error), error);
+                Assert.IsTrue(TryRunGit(root, "config user.email test@example.com", out _, out error), error);
+                Assert.IsTrue(TryRunGit(root, "config user.name tester", out _, out error), error);
+
+                string husky = Path.Combine(root, ".husky");
+                Directory.CreateDirectory(husky);
+                File.WriteAllText(Path.Combine(husky, "pre-commit"), "#!/usr/bin/env sh\n# husky-body\nexit 0\n");
                 Assert.IsTrue(TryRunGit(root, "config core.hooksPath .husky", out _, out error), error);
-                var status = NonsensicalKitGitHookInstaller.Query(root);
-                Assert.IsTrue(status.HasConflictingHooksPath);
-                StringAssert.Contains("Husky", status.Summary);
-                StringAssert.Contains("不会从该目录复制", status.Summary);
+
+                var before = NonsensicalKitGitHookInstaller.Query(root);
+                Assert.IsFalse(before.IsInstalled);
+                StringAssert.Contains("Husky", before.Summary);
+
+                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryInstall(root, out string message), message);
+                Assert.IsTrue(TryRunGit(root, "config --get core.hooksPath", out string hooksPath, out error), error);
+                Assert.AreEqual(".husky", hooksPath.Trim());
+                Assert.IsFalse(File.Exists(Path.Combine(root, ".git", "hooks", NonsensicalKitGitHookInstaller.CheckHookFileName)));
+
+                string preCommit = File.ReadAllText(Path.Combine(husky, "pre-commit"));
+                StringAssert.Contains(NonsensicalKitGitHookInstaller.BeginMarker, preCommit);
+                StringAssert.Contains("husky-body", preCommit);
+                Assert.IsTrue(File.Exists(Path.Combine(husky, NonsensicalKitGitHookInstaller.CheckHookFileName)));
+                Assert.IsTrue(NonsensicalKitGitHookInstaller.Query(root).IsInstalled);
+
+                File.WriteAllText(Path.Combine(root, "Packages", "manifest.json"), SampleManifest, new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(root, "Packages", "packages-lock.json"), SampleLock, new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(root, "note.txt"), "local");
+                Assert.IsTrue(TryRunGit(root, "add note.txt", out _, out error), error);
+                Assert.IsFalse(TryRunGit(root, "commit -m blocked", out _, out error), "写入 Husky 目录后也应拦截本地包。");
+
+                Assert.IsTrue(NonsensicalKitGitHookInstaller.Query(root).CanResetHooksPath);
+                Assert.IsTrue(NonsensicalKitGitHookInstaller.TryResetHooksPath(root, out message), message);
+                TryRunGit(root, "config --local --get core.hooksPath", out string localPath, out _);
+                Assert.IsTrue(string.IsNullOrEmpty(localPath));
+                var afterReset = NonsensicalKitGitHookInstaller.Query(root);
+                Assert.IsFalse(afterReset.CanResetHooksPath);
             }
             finally
             {
@@ -523,6 +491,19 @@ namespace NonsensicalKit.Core.Editor.Tests
 
             Assert.Fail("未找到包: " + idFragment);
             return default;
+        }
+
+        private static int CountOccurrences(string text, string token)
+        {
+            int count = 0;
+            int index = 0;
+            while ((index = text.IndexOf(token, index, StringComparison.Ordinal)) >= 0)
+            {
+                count++;
+                index += token.Length;
+            }
+
+            return count;
         }
 
         private static string CreateTempProject(string manifest, string lockJson)

@@ -3,7 +3,7 @@
 # Block commits while the project's package files still contain local NonsensicalKit packages.
 # Checks Packages/manifest.json and Packages/packages-lock.json on disk (working tree),
 # and also the staged copies if those files are in the index.
-# Invoked by .githooks/pre-commit. Emergency bypass: git commit --no-verify
+# Invoked from the active Git hooks directory's pre-commit. Emergency bypass: git commit --no-verify
 
 fail=0
 files=""

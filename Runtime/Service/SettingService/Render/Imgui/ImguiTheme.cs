@@ -35,6 +35,7 @@ namespace NonsensicalKit.Setting
         public GUIStyle DirtyBar;
         public GUIStyle Button;
         public GUIStyle ButtonPrimary;
+        public GUIStyle ButtonDanger;
         public GUIStyle ToggleOn;
         public GUIStyle ToggleOff;
         public GUIStyle TextField;
@@ -65,6 +66,7 @@ namespace NonsensicalKit.Setting
         private Texture2D _texAccent;
         private Texture2D _texAccentDim;
         private Texture2D _texDanger;
+        private Texture2D _texDangerDim;
         private Texture2D _texWarning;
         private Texture2D _texOk;
         private Texture2D _texButton;
@@ -88,6 +90,7 @@ namespace NonsensicalKit.Setting
             _texAccent = MakeTex(Accent);
             _texAccentDim = MakeTex(AccentDim);
             _texDanger = MakeTex(Danger);
+            _texDangerDim = MakeTex(new Color(0.62f, 0.18f, 0.16f, 1f));
             _texWarning = MakeTex(Warning);
             _texOk = MakeTex(Ok);
             _texButton = MakeTex(new Color(0.30f, 0.32f, 0.35f, 1f));
@@ -184,6 +187,12 @@ namespace NonsensicalKit.Setting
             ButtonPrimary.padding = new RectOffset(14, 14, 6, 6);
             ButtonPrimary.hover.background = _texAccentDim;
 
+            ButtonDanger = MakeButtonStyle(_texDanger, Color.white, FontButton);
+            ButtonDanger.fontStyle = FontStyle.Bold;
+            ButtonDanger.fixedHeight = 32f;
+            ButtonDanger.padding = new RectOffset(14, 14, 6, 6);
+            ButtonDanger.hover.background = _texDangerDim;
+
             ToggleOn = MakeButtonStyle(_texToggleOn, Color.white, FontButton);
             ToggleOn.fontStyle = FontStyle.Bold;
             ToggleOn.fixedHeight = 32f;
@@ -271,6 +280,7 @@ namespace NonsensicalKit.Setting
             BadgeDanger.font = font;
             Button.font = font;
             ButtonPrimary.font = font;
+            ButtonDanger.font = font;
             ToggleOn.font = font;
             ToggleOff.font = font;
             TextField.font = font;

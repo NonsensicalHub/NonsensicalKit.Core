@@ -53,7 +53,7 @@ namespace NonsensicalKit.Setting.Editor
         readonly List<TabEdit> _tabs = new List<TabEdit>();
 
         bool _usePanel = true;
-        KeyCode _toggleKey = KeyCode.F1;
+        KeyCode _toggleKey = KeyCode.Escape;
         float _winX = 80f;
         float _winY = 60f;
         float _winW = 920f;

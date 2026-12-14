@@ -48,6 +48,9 @@ namespace NonsensicalKit.Setting
         private SettingTabKind _crumbKind;
         private string _crumbTabId;
         private string _crumbLabel;
+        private bool _secretUnlocked;
+        private int _titleClicks;
+        private float _lastTitleClickTime;
         private string _crumbText;
 
         public void Bind(SettingManager manager)
@@ -71,6 +74,12 @@ namespace NonsensicalKit.Setting
         public void SetVisible(bool v)
         {
             _visible = v;
+            if (v)
+            {
+                Cursor.lockState = CursorLockMode.None;
+                Cursor.visible = true;
+            }
+
             if (v && _manager != null)
             {
                 _manager.ClearPending();
@@ -98,6 +107,12 @@ namespace NonsensicalKit.Setting
 
         private void OnGUI()
         {
+            if (_manager != null && _manager.PanelConfig != null &&
+                SettingInput.GetGuiKeyDown(_manager.PanelConfig.ToggleKey))
+            {
+                ToggleVisible();
+            }
+
             if (!_visible || _manager == null || _manager.Schema == null)
             {
                 return;
@@ -192,22 +207,40 @@ namespace NonsensicalKit.Setting
         private void DrawTopBar()
         {
             GUILayout.BeginHorizontal();
+            if (GUILayout.Button("设置", _theme.Title, GUILayout.Width(72), GUILayout.Height(32)))
+            {
+                RegisterTitleClick();
+            }
+
+            GUILayout.Space(8);
             GUILayout.Label("搜索", _theme.Label, GUILayout.Width(48));
             _search = GUILayout.TextField(_search ?? string.Empty, _theme.SearchField, GUILayout.Width(280));
             GUILayout.FlexibleSpace();
 
-            bool adv = _manager.ShowAdvanced;
-            if (DrawSwitch(adv, adv ? "高级：开" : "高级：关"))
+            if (_secretUnlocked)
             {
-                _manager.ShowAdvanced = !adv;
-                if (!_manager.ShowAdvanced && _category == SettingTabKind.Advanced)
+                bool dev = _manager.DeveloperMode;
+                if (GUILayout.Button(dev ? "开发者模式：开" : "开发者模式：关",
+                        dev ? _theme.ButtonPrimary : _theme.Button, GUILayout.Width(148)))
                 {
-                    SelectCategory(SettingTabKind.System);
+                    _manager.SetDeveloperMode(!dev);
                 }
+
+                GUILayout.Space(8);
+                bool adv = _manager.ShowAdvanced;
+                if (DrawSwitch(adv, adv ? "高级：开" : "高级：关"))
+                {
+                    _manager.ShowAdvanced = !adv;
+                    if (!_manager.ShowAdvanced && _category == SettingTabKind.Advanced)
+                    {
+                        SelectCategory(SettingTabKind.System);
+                    }
+                }
+
+                GUILayout.Space(8);
             }
 
-            GUILayout.Space(8);
-            if (GUILayout.Button("关闭", _theme.Button, GUILayout.Width(72)))
+            if (GUILayout.Button("关闭面板", _theme.Button, GUILayout.Width(96)))
             {
                 _visible = false;
                 _manager.CancelPending();
@@ -216,12 +249,36 @@ namespace NonsensicalKit.Setting
             GUILayout.EndHorizontal();
         }
 
+        private void RegisterTitleClick()
+        {
+            if (_secretUnlocked)
+            {
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            if (now - _lastTitleClickTime > 1.5f)
+            {
+                _titleClicks = 0;
+            }
+
+            _lastTitleClickTime = now;
+            _titleClicks++;
+            if (_titleClicks < 5)
+            {
+                return;
+            }
+
+            _secretUnlocked = true;
+            _titleClicks = 0;
+        }
+
         private void DrawCategoryTabs()
         {
             GUILayout.BeginHorizontal();
             DrawCategoryButton("系统设置", SettingTabKind.System);
             DrawCategoryButton("项目设置", SettingTabKind.Project);
-            if (_manager.ShowAdvanced)
+            if (_secretUnlocked && _manager.ShowAdvanced)
             {
                 DrawCategoryButton("高级", SettingTabKind.Advanced);
             }
@@ -667,6 +724,15 @@ namespace NonsensicalKit.Setting
             string status = FooterStatus(dirty, restart);
 
             GUILayout.BeginHorizontal(_theme.StatusBar);
+            if (SettingManager.CanQuit &&
+                GUILayout.Button("退出程序", _theme.ButtonDanger, GUILayout.Width(108)))
+            {
+                _confirmMessage = "是否退出程序？";
+                _confirmAction = delegate { _manager.Quit(); };
+                _confirmOpen = true;
+            }
+
+            GUILayout.Space(12);
             GUILayout.Label(status, _theme.Desc, GUILayout.ExpandWidth(true));
 
             if (GUILayout.Button("恢复默认", _theme.Button, GUILayout.Width(100)))
@@ -803,6 +869,13 @@ namespace NonsensicalKit.Setting
                 }
 
                 _categoryInitialized = true;
+            }
+
+            if (!_secretUnlocked && _category == SettingTabKind.Advanced)
+            {
+                _category = CategoryHasTabs(SettingTabKind.System)
+                    ? SettingTabKind.System
+                    : SettingTabKind.Project;
             }
 
             if (!CategoryHasTabs(_category))

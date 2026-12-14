@@ -2,6 +2,7 @@ using System;
 using NonsensicalKit.Core.Log;
 using NonsensicalKit.Core.Service.Config;
 using NonsensicalKit.Setting;
+using NonsensicalKit.Tools.GUITool;
 using UnityEngine;
 
 namespace NonsensicalKit.Core.Service.Setting
@@ -15,6 +16,8 @@ namespace NonsensicalKit.Core.Service.Setting
         public Action InitCompleted { get; set; }
 
         public SettingManager Manager { get; private set; }
+
+        private GameObject _consoleHost;
 
         public SettingService()
         {
@@ -35,7 +38,9 @@ namespace NonsensicalKit.Core.Service.Setting
                 ? settingConfig.m_Panel.ToRuntime()
                 : new SettingPanelConfig();
 
+            Manager.DeveloperModeChanged += OnDeveloperModeChanged;
             Manager.Initialize(settingConfig.m_SettingJson, panel, settingConfig.m_UseSettingPanel);
+            ApplyDeveloperConsole(Manager.DeveloperMode);
 
             IsReady = true;
             if (InitCompleted != null)
@@ -135,6 +140,35 @@ namespace NonsensicalKit.Core.Service.Setting
             {
                 Manager.RegisterApplier(key, applier);
             }
+        }
+
+        private void OnDeveloperModeChanged(bool enabled)
+        {
+            ApplyDeveloperConsole(enabled);
+        }
+
+        private void ApplyDeveloperConsole(bool enabled)
+        {
+            if (enabled)
+            {
+                if (_consoleHost != null)
+                {
+                    return;
+                }
+
+                _consoleHost = new GameObject("NK_NonsensicalConsole");
+                UnityEngine.Object.DontDestroyOnLoad(_consoleHost);
+                _consoleHost.AddComponent<NonsensicalConsole>();
+                return;
+            }
+
+            if (_consoleHost == null)
+            {
+                return;
+            }
+
+            UnityEngine.Object.Destroy(_consoleHost);
+            _consoleHost = null;
         }
 
         public void AddButtonListener(string action, Action<string> listener)
